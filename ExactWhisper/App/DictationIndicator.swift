@@ -15,7 +15,7 @@ final class DictationIndicator {
 
     private enum CorrectionPrompt {
         case suggestion(id: UUID, review: CorrectionReview, source: NSRunningApplication?, openReview: () -> Void)
-        case undo(id: UUID, saved: DictionaryCorrection, revision: Int, source: NSRunningApplication?)
+        case undo(id: UUID, saved: DictionaryCorrection, source: NSRunningApplication?)
         case message
     }
 
@@ -87,8 +87,8 @@ final class DictationIndicator {
         switch correction {
         case .suggestion(_, let review, _, _):
             if !controller.correctionSuggestions.items.contains(review) { hideCorrection() }
-        case .undo(_, _, let revision, _):
-            if revision != controller.dictionaryRevision { hideCorrection() }
+        case .undo(_, let saved, _):
+            if !controller.canUndoDictionaryCorrection(saved) { hideCorrection() }
         case .message: break
         }
     }
@@ -112,7 +112,7 @@ final class DictationIndicator {
         guard saveInline, let screen = activeScreen(for: NSWorkspace.shared.frontmostApplication) else { openReview(); return }
         let pair = review.preferredRule
         do {
-            let saved = try controller.saveDictionaryCorrection(pair.from, pair.to)
+            let saved = try controller.saveDictionaryCorrection(pair.from, pair.to, source: .approvedLearned)
             showCorrectionUndo(saved, source: source, controller: controller, on: screen)
         } catch {
             correctionError("Couldn’t save to Dictionary.")
@@ -126,16 +126,15 @@ final class DictationIndicator {
     private func showCorrectionUndo(_ saved: DictionaryCorrection, source: NSRunningApplication?,
                                     controller: DictationController, on screen: NSScreen) {
         let undoID = UUID()
-        let revision = controller.dictionaryRevision
         let pair = Self.isForeground(source) ? saved : nil
         presentCorrection(CorrectionCard(title: "Saved to Dictionary", pair: pair, primary: "Undo", primaryID: "correction.popup.undo",
             action: { [weak self, weak controller] in
                 guard let self, let controller, !controller.busy,
-                      case .undo(undoID, let entry, let version, _) = self.correction else { return }
+                      case .undo(undoID, let entry, _) = self.correction else { return }
                 self.hideCorrection()
-                do { try controller.undoDictionaryCorrection(entry, revision: version) }
+                do { try controller.undoDictionaryCorrection(entry) }
                 catch { self.correctionError("Couldn’t undo the save.") }
-            }), prompt: .undo(id: undoID, saved: saved, revision: revision, source: source), on: screen)
+            }), prompt: .undo(id: undoID, saved: saved, source: source), on: screen)
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
             .announcement: "Saved to Dictionary. Undo is available."
         ])
@@ -154,7 +153,7 @@ final class DictationIndicator {
             card.title = "Dictionary correction available"
             card.primary = "Review…"
             card.primaryID = "correction.popup.review"
-        case .undo(_, _, _, let source) where !Self.isForeground(source):
+        case .undo(_, _, let source) where !Self.isForeground(source):
             break // Keep Undo, but hide the rule.
         default:
             return

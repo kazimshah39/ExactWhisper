@@ -6,7 +6,9 @@ struct DictionaryChecks {
         try formatAndApproval()
         try correctionSuggestions()
         checkAutomaticCorrectionEligibility()
+        try nameChangeReviews()
         try correctionSource()
+        try learnedRulesSkipIdentifiers()
         try spokenLetterReviews()
         try orderedCorrectionsAndComparison()
         try normalizedPhrasePriority()
@@ -46,24 +48,53 @@ struct DictionaryChecks {
     private static func correctionSource() throws {
         var library = DictionaryLibrary()
         let manual = try library.saveCorrection(from: "other", to: "another")
-        let learned = try library.saveCorrection(from: " Jon ", to: "John", source: .autoLearned)
-        check(!manual.isAutoLearned && learned.isAutoLearned && learned.from == "Jon", "Only the automatic save records a source")
-        check(library.apply(to: "Tell Jon.", format: .raw, useDictionary: true) == "Tell John.", "Source does not change replacement behavior")
+        let learned = try library.saveCorrection(from: " teh ", to: "the", source: .autoLearned)
+        let approved = try library.saveCorrection(from: "Jon", to: "John", source: .approvedLearned)
+        check(!manual.isLearned && learned.isAutoLearned && learned.from == "teh", "Only automatic saves get the badge")
+        check(approved.isLearned && !approved.isAutoLearned, "Approved suggestions are learned without an auto-save badge")
+        check(library.apply(to: "Tell Jon.", format: .raw, useDictionary: true) == "Tell John.", "Approved rules still correct prose")
         let saved = try JSONEncoder().encode(library)
         var reloaded = try JSONDecoder().decode(DictionaryLibrary.self, from: saved)
         check(reloaded == library, "Source persists with local settings")
-        let edited = try reloaded.saveCorrection(from: "Jon", to: "Jonathan", editing: learned)
-        check(edited.isAutoLearned, "Editing retains the source")
+        let edited = try reloaded.saveCorrection(from: "Jon", to: "Jonathan", editing: approved)
+        check(edited.source == .approvedLearned, "Editing an approved suggestion retains its source")
+        let editedAutomatic = try reloaded.saveCorrection(from: "teh", to: "The", editing: learned)
+        check(editedAutomatic.isAutoLearned, "Editing an automatic save retains its badge")
         let transferred = try DictionaryDocument.decode(reloaded.exportDocument.encoded())
-        check(transferred.corrections.contains(.init(from: "Jon", to: "Jonathan")), "Transfer exports the pair without the app-specific source")
-        reloaded.removeCorrection(edited)
-        check(reloaded.corrections == [manual], "Removing an auto-learned rule leaves manual rules alone")
+        check(transferred.corrections.contains(.init(from: "Jon", to: "Jonathan")) &&
+              transferred.corrections.allSatisfy { !$0.isLearned }, "Portable files contain pairs, not learning metadata")
+
+        // Model the 0.2.3 settings reader before this change: an unknown `source`
+        // enum value fails the whole settings decode, while a new key is ignored.
+        struct PreviousLibrary: Decodable {
+            struct Correction: Decodable {
+                enum Source: String, Decodable { case autoLearned }
+                let from: String
+                let to: String
+                let source: Source?
+            }
+            let corrections: [Correction]
+        }
+        let rollback = try JSONDecoder().decode(PreviousLibrary.self, from: saved)
+        check(rollback.corrections.map(\.source) == [nil, .autoLearned, nil], "Rollback still reads all rules and old badges")
+        let oldSettings = Data(#"{"corrections":[{"from":"teh","to":"the","source":"autoLearned"},{"from":"Jon","to":"John"}]}"#.utf8)
+        let oldLibrary = try JSONDecoder().decode(DictionaryLibrary.self, from: oldSettings)
+        check(oldLibrary.corrections.map(\.source) == [.autoLearned, nil], "Read the shipped local settings format")
+        check(oldLibrary.apply(to: "teh /tmp/teh.txt", format: .raw, useDictionary: true) == "the /tmp/teh.txt",
+              "Rules already auto-learned in 0.2.3 get the same identifier protection")
+
+        reloaded.removeCorrection(editedAutomatic)
+        check(reloaded.corrections == [manual, edited], "Removing an automatic save leaves other rules alone")
     }
 
     private static func checkAutomaticCorrectionEligibility() {
         let examples = [
-            ("Tell Jon tomorrow.", "Tell John tomorrow.", true),
+            ("Tell Jon tomorrow.", "Tell John tomorrow.", false),
+            ("Send Mary a message.", "Send Mark a message.", false),
             ("Open teh file.", "Open the file.", true),
+            ("Teh file is ready.", "The file is ready.", true),
+            ("Read the messsage.", "Read the message.", true),
+            ("Visit the cafe.", "Visit the café.", false),
             ("Use github.", "Use GitHub.", true),
             ("Turn left.", "Turn Left.", false),
             ("Use data base.", "Use database.", false),
@@ -79,14 +110,53 @@ struct DictionaryChecks {
         }
     }
 
+    private static func nameChangeReviews() throws {
+        for (original, edited, from, to) in [
+            ("Jon", "John", "Jon", "John"), ("Mary", "Mark", "Mary", "Mark"),
+            ("Tell (Jon).", "Tell (John).", "Jon", "John"),
+            ("Cafe\nThen call Jon.", "Cafe\nThen call John.", "Jon", "John"),
+            ("Send Mary a message.", "Send Mark a message.", "Mary", "Mark")
+        ] {
+            let review = CorrectionCandidate.evaluate(original: original, edited: edited)
+            check(review?.requiresReview == true && review?.canSaveAutomatically == false,
+                  "Names require explicit review with or without a sentence: \(original)")
+            check(review?.preferredRule == .init(from: from, to: to), "Review keeps the exact changed pair")
+            var library = DictionaryLibrary()
+            check(library.apply(to: original, format: .raw, useDictionary: true) == original, "A suggestion is not a saved rule")
+            try library.saveCorrection(from: from, to: to, source: .approvedLearned)
+            check(library.apply(to: original, format: .raw, useDictionary: true) == edited, "Explicit approval still works")
+        }
+    }
+
+    private static func learnedRulesSkipIdentifiers() throws {
+        let identifiers = ["Jon@example.com", "https://example.com/Jon?user=Jon", "Jon.example.org", "Jon.txt",
+                           "/Users/Jon/file.txt", "../Jon", #"C:\Users\Jon\file.txt"#, "@Jon", "Jon-Smith",
+                           "(https://Jon.example/)", "\"/Users/Shared/Jon notes.txt\"", #"/Users/Shared/QA\ Jon"#,
+                           "\"Jon notes.txt\"", "‘Jon notes.txt’", "“Jon notes.txt”"]
+        for source in [DictionaryCorrection.Source.autoLearned, .approvedLearned] {
+            var library = DictionaryLibrary()
+            try library.saveCorrection(from: "Jon", to: "John", source: source)
+            let suffix = identifiers.joined(separator: " ")
+            check(library.apply(to: "Talk to Jon: \(suffix). Then call (Jon) or say “Jon.”", format: .raw, useDictionary: true) ==
+                  "Talk to John: \(suffix). Then call (John) or say “John.”", "Learned rules change prose, not identifiers: \(source)")
+        }
+        var library = DictionaryLibrary()
+        try library.saveCorrection(from: "Call Jon", to: "Call John", source: .approvedLearned)
+        try library.saveCorrection(from: "old.example", to: "new.example")
+        check(library.apply(to: "Call Jon. Call Jon@example.com; visit old.example.", format: .raw, useDictionary: true) ==
+              "Call John. Call Jon@example.com; visit new.example.", "Phrase rules protect overlapping identifiers; manual rules stay literal")
+        try library.saveCorrection(from: "alias", to: "Jon.txt")
+        try library.saveCorrection(from: "Jon", to: "John", source: .approvedLearned)
+        check(library.apply(to: "Call alias or Jon.", format: .raw, useDictionary: true) == "Call Jon.txt or John.",
+              "Check identifiers again after an earlier rule changes text")
+    }
+
     private static func correctionSuggestions() throws {
         let maximum = String(repeating: "é", count: 60)
         let examples = [
             ("Open Clover CRM, please.", "Open PloverCRM, please.", "Clover CRM", "PloverCRM"),
             ("Clover CRM", "PloverCRM", "Clover CRM", "PloverCRM"),
             ("Use a c me.", "Use Acme.", "a c me", "Acme"),
-            ("Tell (Jon).", "Tell (John).", "Jon", "John"),
-            ("Jon", "John", "Jon", "John"),
             ("Au cafe\u{202f}!", "Au café\u{202f}!", "cafe", "café"),
             ("Un cafe.", "Un cafe\u{301}.", "cafe", "cafe\u{301}"),
             ("Voir l'ecole.", "Voir l’école.", "l'ecole", "l’école"),
@@ -100,7 +170,6 @@ struct DictionaryChecks {
             ("Read the mesage.", "Read the message.", "mesage", "message"),
             ("Read the messsage.", "Read the message.", "messsage", "message"),
             ("Try plover\u{00a0}CRM.", "Try PloverCRM.", "plover\u{00a0}CRM", "PloverCRM"),
-            ("Cafe\nThen call Jon.", "Cafe\nThen call John.", "Jon", "John"),
             (maximum, maximum.uppercased(), maximum, maximum.uppercased())
         ]
         for (original, edited, from, to) in examples {
@@ -156,7 +225,10 @@ struct DictionaryChecks {
                                    ("Please send teh note.", "Please send tee note."),
                                    ("The password is jon.", "The password is john."),
                                    ("The passphrase is are.", "The passphrase is R."),
-                                   ("My API key is are.", "My API key is R.")] {
+                                   ("My API key is are.", "My API key is R."),
+                                   ("api-key: Jon", "api-key: John"), ("API_KEY = Jon", "API_KEY = John"),
+                                   ("apiKey: Jon", "apiKey: John"), ("Jon (access-token)", "John (access-token)"),
+                                   ("password: teh", "password: the")] {
             checkRejection(original, edited, .notConfident)
         }
     }

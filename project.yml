@@ -60,7 +60,7 @@ targets:
         ARCHS: arm64
         SWIFT_VERSION: "6.0"
         MARKETING_VERSION: "0.2.3"
-        CURRENT_PROJECT_VERSION: "54"
+        CURRENT_PROJECT_VERSION: "55"
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"
     scheme:

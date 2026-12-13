@@ -84,7 +84,7 @@ final class DictationController {
     @ObservationIgnored private let qaDirectory: URL?
     @ObservationIgnored var onNotice: ((Notice?) -> Void)?
     @ObservationIgnored var onCorrection: ((CorrectionReview, pid_t) -> Void)?
-    private(set) var dictionaryRevision = 0
+    private(set) var undoableAutoCorrection: DictionaryCorrection?
 
     private(set) var settings: AppSettings
     var settingsMessage: PageFeedback?
@@ -226,7 +226,9 @@ final class DictationController {
             let previousShortcuts = settings.shortcuts
             settings = candidate
             if dictionaryChanged {
-                dictionaryRevision += 1
+                if let saved = undoableAutoCorrection, !settings.dictionary.corrections.contains(saved) {
+                    undoableAutoCorrection = nil
+                }
                 correctionSuggestions.removeSaved(using: settings.dictionary)
             }
             if candidate.shortcuts != previousShortcuts { correctionSuggestions.stop() }
@@ -250,6 +252,7 @@ final class DictationController {
               correctionSuggestions.items.contains(review) else { return nil }
         let pair = review.preferredRule
         let saved = try saveDictionaryCorrection(pair.from, pair.to, source: .autoLearned)
+        undoableAutoCorrection = saved
         CorrectionDiagnostics.log.notice("suggestion: automatically saved")
         return saved
     }
@@ -266,14 +269,18 @@ final class DictationController {
         return saved
     }
 
-    func undoDictionaryCorrection(_ saved: DictionaryCorrection, revision: Int) throws {
-        guard dictionaryRevision == revision, settings.dictionary.corrections.contains(saved) else { return }
+    func undoDictionaryCorrection(_ saved: DictionaryCorrection) throws {
+        guard canUndoDictionaryCorrection(saved) else { return }
         update { $0.dictionary.removeCorrection(saved) }
         if settings.dictionary.corrections.contains(saved) {
             throw EngineError(settingsMessage?.text ?? "The replacement couldn’t be removed.")
         }
         correctionSuggestions.suppress(saved)
         CorrectionDiagnostics.log.notice("suggestion: save undone")
+    }
+
+    func canUndoDictionaryCorrection(_ saved: DictionaryCorrection) -> Bool {
+        settings.dictionary.corrections.contains(saved) && (!saved.isAutoLearned || undoableAutoCorrection == saved)
     }
 
     func savePluginSettings(_ options: [String: String], connection: EngineConnection) throws {

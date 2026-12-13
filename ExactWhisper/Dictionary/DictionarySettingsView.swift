@@ -6,6 +6,8 @@ struct DictionarySettingsView: View {
     @Binding var library: DictionaryLibrary
     @Binding var correctionLearning: DictationController.CorrectionLearning
     let suggestions: CorrectionSuggestions
+    let undoableAutoCorrection: DictionaryCorrection?
+    let undoAutoCorrection: (DictionaryCorrection) throws -> Void
     @State private var showingSettings = false
     @State private var search = ""
     @State private var sourceFilter: SourceFilter = .all
@@ -71,7 +73,7 @@ struct DictionarySettingsView: View {
                                         .accessibilityIdentifier("dictionary.suggestion.review")
                                     } else {
                                         Button("Save") {
-                                            do { try save(rule.from, rule.to) }
+                                            do { try save(rule.from, rule.to, source: .approvedLearned) }
                                             catch { feedback = .error(error.localizedDescription) }
                                         }
                                         .accessibilityIdentifier("dictionary.suggestion.save")
@@ -106,6 +108,16 @@ struct DictionarySettingsView: View {
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Edit replacement: \(entry.from) to \(entry.to)")
                                 .accessibilityValue(entry.isAutoLearned ? "Auto-learned" : "")
+                                if entry == undoableAutoCorrection {
+                                    Button("Undo") {
+                                        do {
+                                            try undoAutoCorrection(entry)
+                                            feedback = .success("Automatic replacement undone.")
+                                        } catch { feedback = .error(error.localizedDescription) }
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityIdentifier("dictionary.autoCorrection.undo")
+                                }
                                 Button { deleting = entry } label: { Image(systemName: "trash") }
                                     .buttonStyle(.borderless).accessibilityLabel("Delete replacement for \(entry.from)")
                             }.padding(.vertical, 3)
@@ -124,7 +136,7 @@ struct DictionarySettingsView: View {
                     if let reviewing, !suggestions.items.contains(reviewing) {
                         throw EngineError("This suggestion is no longer available.")
                     }
-                    try save(from, to, editing: draft.previous)
+                    try save(from, to, editing: draft.previous, source: reviewing == nil ? nil : .approvedLearned)
                     if let reviewing { suggestions.remove(reviewing) }
                 }
             }
@@ -173,8 +185,9 @@ struct DictionarySettingsView: View {
         }
     }
 
-    private func save(_ from: String, _ to: String, editing previous: DictionaryCorrection? = nil) throws {
-        try update { _ = try $0.saveCorrection(from: from, to: to, editing: previous) }
+    private func save(_ from: String, _ to: String, editing previous: DictionaryCorrection? = nil,
+                      source: DictionaryCorrection.Source? = nil) throws {
+        try update { _ = try $0.saveCorrection(from: from, to: to, editing: previous, source: source) }
         feedback = .success("Replacement saved.")
     }
 

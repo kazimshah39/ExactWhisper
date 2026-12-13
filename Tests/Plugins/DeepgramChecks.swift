@@ -10,8 +10,19 @@ extension SpeechRoutesChecks {
         fields["bytes"] = 1
         fields["sha256"] = String(repeating: "a", count: 64)
         func decode(_ entry: [String: Any]) throws -> PluginCatalogEntry {
-            try PluginCatalog.decode(JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "plugins": [entry]]))[0]
+            try PluginCatalog.decode(JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "plugins": [], "hostPlugins": [entry]]))[0]
         }
+        let feedPath = root.appending(path: "PluginRegistry/full-models/catalog-v1.json")
+        var feed = try JSONSerialization.jsonObject(with: Data(contentsOf: feedPath)) as! [String: Any]
+        let legacyEntries = feed["plugins"] as! [[String: Any]]
+        precondition(!legacyEntries.contains { $0["id"] as? String == plugin.rawValue })
+        let future = fields.merging(["id": UUID().uuidString.lowercased()]) { _, new in new }
+        feed["hostPlugins"] = [fields, future]
+        let supported = try PluginCatalog.decode(JSONSerialization.data(withJSONObject: feed))
+        precondition(supported.count == legacyEntries.count + 1 && supported.last?.officialPlugin == plugin)
+        feed["hostPlugins"] = [fields, legacyEntries[0]]
+        let duplicate = try JSONSerialization.data(withJSONObject: feed)
+        precondition((try? PluginCatalog.decode(duplicate)) == nil)
         let entry = try decode(fields)
         precondition(entry.isOfficial && !entry.isConfigurable && !plugin.isLocal && !plugin.preparesLiveTake(version: "9.0.0"))
         precondition(entry.destination == DeepgramSpeech.destination && entry.models == DeepgramSpeech.Model.allCases.map(\.rawValue))

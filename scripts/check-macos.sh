@@ -41,13 +41,15 @@ import json
 import sys
 
 expected = {
-    "AppleSpeechMark", "CodexDictationMark", "CoherePluginMark",
-    "DeepgramPluginMark", "OpenAICompatibleMark",
+    "AppleSpeechMark", "CoherePluginMark", "DeepgramPluginMark", "OpenAICompatibleMark",
 }
-vectors = {row.get("Name") for row in json.load(sys.stdin) if row.get("AssetType") == "Vector"}
+assets = json.load(sys.stdin)
+if any(row.get("Name") == "CodexDictationMark" for row in assets):
+    sys.exit("Unexpected bundled Codex artwork; Codex Dictation uses a system symbol.")
+vectors = {row.get("Name") for row in assets if row.get("AssetType") == "Vector"}
 if missing := sorted(expected - vectors):
     sys.exit("Missing plugin artwork in app: " + ", ".join(missing))
-print("Verified all five bundled plugin marks.")'
+print(f"Verified {len(expected)} bundled plugin marks and no bundled Codex mark.")'
         ;;
     *) echo 'Usage: scripts/check-macos.sh [checks|build|artwork PATH_TO_APP]' >&2; exit 2 ;;
 esac

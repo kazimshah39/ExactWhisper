@@ -51,7 +51,9 @@ struct SettingsView: View {
                         controller.update { $0.dictionary = library }
                     }), correctionLearning: Binding(get: { controller.correctionLearning }, set: { mode in
                         controller.setCorrectionLearning(mode)
-                    }), suggestions: controller.correctionSuggestions)
+                    }), suggestions: controller.correctionSuggestions,
+                        undoableAutoCorrection: controller.undoableAutoCorrection,
+                        undoAutoCorrection: controller.undoDictionaryCorrection)
                 case .transcribeFile:
                     FileTranscriptionView(job: fileTranscription, controller: controller, readiness: readiness)
                 case .history:

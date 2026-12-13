@@ -21,6 +21,44 @@ final class InsertionTarget {
     enum Purpose { case automatic, explicit }
     enum Surface { case native, web, unknown }
 
+    /// Stronger than paste targeting: titles and missing metadata cannot identify a background document.
+    enum CorrectionDocument: Equatable {
+        case native(String)
+        case focusedNativeField
+        case web(AXUIElement, URL)
+
+        init?(surface: Surface, nativeMarker: String??, webArea: AXUIElement?, webURL: URL?) {
+            switch surface {
+            case .native:
+                guard let marker = nativeMarker else { return nil } // Failed AX query, not a missing attribute.
+                if let marker, !marker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    // AXDocument is an open document URL as a string, not a title or filename.
+                    guard let url = URL(string: marker), Self.hasDocumentLocation(url) else { return nil }
+                    self = .native(marker)
+                } else {
+                    self = .focusedNativeField
+                }
+            case .web:
+                guard let webArea, let webURL, Self.hasDocumentLocation(webURL) else { return nil }
+                self = .web(webArea, webURL)
+            case .unknown:
+                return nil
+            }
+        }
+
+        func permitsRead(current: Self?, focused: Bool) -> Bool {
+            self == current && (self != .focusedNativeField || focused)
+        }
+
+        private static func hasDocumentLocation(_ url: URL) -> Bool {
+            switch url.scheme?.lowercased() {
+            case "http", "https": return url.host?.isEmpty == false
+            case "file": return url.path.hasPrefix("/") && url.path != "/"
+            default: return false // No reliable location, e.g. about:blank or about:srcdoc.
+            }
+        }
+    }
+
     private struct Snapshot {
         let application: NSRunningApplication
         let window: AXUIElement?
@@ -32,6 +70,7 @@ final class InsertionTarget {
         let title: String?
         let webArea: AXUIElement?
         let webURL: URL?
+        let correctionDocument: CorrectionDocument?
     }
 
     private let snapshot: Snapshot
@@ -40,6 +79,7 @@ final class InsertionTarget {
     fileprivate var application: NSRunningApplication { snapshot.application }
     fileprivate var method: Method? { snapshot.method }
     fileprivate var element: AXUIElement? { snapshot.element }
+    fileprivate var terminal: Bool { snapshot.terminal }
     private var observer: AXObserver?
     private var appActivation: (any NSObjectProtocol)?
     private var valid = true
@@ -151,9 +191,6 @@ final class InsertionTarget {
         var enabled: Bool?
         var editable: Bool?
         var exact = false
-        // Ghostty can expose a terminal as a text area or only an opaque container.
-        // Never attempt a direct write or allow control characters into that surface.
-        var terminal = app.bundleIdentifier == "com.mitchellh.ghostty"
         if let focus {
             AXUIElementSetMessagingTimeout(focus, 0.05)
             guard let focusRole = focus.optionalAttribute(kAXRoleAttribute, as: String.self),
@@ -173,8 +210,9 @@ final class InsertionTarget {
                 editable = editability
             }
             exact = owner != nil && reportedWindow != nil && focus.attribute(kAXFocusedAttribute) as? Bool == true
-            terminal = terminal || role == "AXTerminal"
         }
+        // A terminal can expose a writable text area or only an opaque container.
+        let terminal = isTerminal(bundleIdentifier: app.bundleIdentifier, role: role, subrole: subrole)
         var surface = Surface.unknown
         var visible = false
         var selectedTextWritable = false
@@ -193,12 +231,12 @@ final class InsertionTarget {
         }
         // Paste targeting compares only the active web area's address, not its text or
         // selection. Without a valid address, use the stricter title check.
-        let webURL = (webArea?.attribute(kAXURLAttribute) as? URL).flatMap { $0.scheme != nil ? $0 : nil }
+        let webURL = webAddress(of: webArea)
         var method = chooseMethod(role: role, subrole: subrole, enabled: enabled,
                                   editable: role == kAXGroupRole || role == "AXWebArea" ? nil : editable,
                                   exactField: exact, selectedTextWritable: selectedTextWritable, valueWritable: valueWritable,
                                   surface: surface, visible: visible, terminal: terminal)
-        var document: String?
+        var nativeMarker: String??
         var title: String?
         var modal = role == kAXSheetRole
         if let window, purpose == .automatic || method == .fallbackPaste {
@@ -212,9 +250,10 @@ final class InsertionTarget {
                 // block a verified native field for that reason alone.
                 modal = true
             }
-            document = window.attribute(kAXDocumentAttribute) as? String
+            nativeMarker = window.optionalAttribute(kAXDocumentAttribute, as: String.self)
             title = window.attribute(kAXTitleAttribute) as? String
         }
+        let document = nativeMarker.flatMap { $0 }
         if method == .fallbackPaste || (purpose == .automatic && method == .terminalPaste) {
             let focusedChild = focus != nil && role != nil && role != kAXWindowRole && role != kAXApplicationRole && role != kAXUnknownRole
             if !allowsFallback(purpose, hasWindow: window != nil, hasFocusedChild: focusedChild,
@@ -223,8 +262,14 @@ final class InsertionTarget {
                                modal: modal) { method = nil }
         }
         guard app == NSWorkspace.shared.frontmostApplication, !IsSecureEventInputEnabled() else { return nil }
+        let correctionDocument = CorrectionDocument(surface: surface, nativeMarker: nativeMarker, webArea: webArea, webURL: webURL)
         return Snapshot(application: app, window: window, element: focus, method: method, role: role,
-                        terminal: terminal, document: document, title: title, webArea: webArea, webURL: webURL)
+                        terminal: terminal, document: document, title: title, webArea: webArea, webURL: webURL,
+                        correctionDocument: correctionDocument)
+    }
+
+    private static func webAddress(of area: AXUIElement?) -> URL? {
+        (area?.attribute(kAXURLAttribute) as? URL).flatMap { $0.scheme != nil ? $0 : nil }
     }
 
     /// An incomplete ancestry is never enough evidence for a direct write.
@@ -291,18 +336,18 @@ final class InsertionTarget {
     private func matchesFocusedField() -> Bool {
         guard !application.isTerminated, let current = Self.focusedSnapshot(for: purpose) else { return false }
         return application == current.application && method == current.method && snapshot.role == current.role &&
-            Self.same(snapshot.window, current.window) && Self.same(snapshot.element, current.element) &&
+            terminal == current.terminal && Self.same(snapshot.window, current.window) && Self.same(snapshot.element, current.element) &&
             sameDocument(as: current)
     }
 
     /// Used only on the opted-in auto-paste path, in a verified native or web text field.
     fileprivate func correctionProbe(for text: String) -> CorrectionProbe? {
         guard purpose == .automatic else { return nil }
-        guard !snapshot.terminal, !Self.terminalBundleIDs.contains(application.bundleIdentifier ?? "") else {
+        guard !terminal else {
             CorrectionDiagnostics.log.notice("baseline: skipped terminal")
             return nil
         }
-        guard let element, let window = snapshot.window else {
+        guard let element, let window = snapshot.window, let document = snapshot.correctionDocument else {
             CorrectionDiagnostics.log.notice("baseline: skipped opaque or unverified field")
             return nil
         }
@@ -310,7 +355,7 @@ final class InsertionTarget {
         // A browser's accessibility tree may expose only a web area or a hidden editing
         // proxy. Use the same real field and page for all reads; never walk to another input.
         let readableWebField: Bool
-        if method == .fallbackPaste, snapshot.webArea != nil, snapshot.webURL != nil,
+        if method == .fallbackPaste, case .web = document,
            snapshot.role.map(Self.textRoles.contains) == true, element.hasTextArea,
            let editable = element.optionalAttribute("AXEditable", as: Bool.self), editable != false {
             readableWebField = true
@@ -326,8 +371,8 @@ final class InsertionTarget {
             return nil
         }
         guard let field = Self.correctionValue(element) else { return nil }
-        guard let selection = Self.correctionSelection(element) else {
-            CorrectionDiagnostics.log.notice("baseline: field does not expose a readable selection")
+        guard let selection = Self.correctionSelection(element), matchesCorrectionField() else {
+            CorrectionDiagnostics.log.notice("baseline: selection unreadable or focus changed during read")
             return nil
         }
         guard let span = CorrectionSpan(field: field, selection: selection, inserted: text) else {
@@ -336,8 +381,9 @@ final class InsertionTarget {
         }
         CorrectionDiagnostics.log.notice("baseline: ready, webField=\(readableWebField)")
         return CorrectionProbe(processID: application.processIdentifier, element: element, span: span,
-                               isFocused: matchesCorrectionField, stillInDocument: { [self] in
-            correctionElement(element, stillIn: window)
+                               isFocused: matchesCorrectionField, canReadFinalEdit: { [self] in
+            if document == .focusedNativeField { return matchesCorrectionField() }
+            return correctionElement(element, stillIn: window)
         })
     }
 
@@ -345,27 +391,33 @@ final class InsertionTarget {
     /// An edit can change either even though the exact field/window/document is the same.
     private func matchesCorrectionField() -> Bool {
         guard let field = snapshot.element, let window = snapshot.window,
-              NSWorkspace.shared.frontmostApplication == application else { return false }
+              NSWorkspace.shared.frontmostApplication == application,
+              correctionElement(field, stillIn: window, focused: true) else { return false }
+        // Verify focus last: without a document marker, the read is only safe while this exact field is focused.
         let root = AXUIElementCreateApplication(application.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.05)
         guard let focusedWindow = root.optionalElement(kAXFocusedWindowAttribute).flatMap({ $0 }),
               CFEqual(window, focusedWindow),
               let focusedField = root.optionalElement(kAXFocusedUIElementAttribute).flatMap({ $0 }),
-              CFEqual(field, focusedField), correctionElement(field, stillIn: window) else { return false }
+              CFEqual(field, focusedField) else { return false }
         return NSWorkspace.shared.frontmostApplication == application
     }
 
-    private func correctionElement(_ field: AXUIElement, stillIn window: AXUIElement) -> Bool {
-        guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(), !application.isTerminated,
+    private func correctionElement(_ field: AXUIElement, stillIn window: AXUIElement, focused: Bool = false) -> Bool {
+        guard let document = snapshot.correctionDocument,
+              AXIsProcessTrusted(), !IsSecureEventInputEnabled(), !application.isTerminated,
               field.belongs(to: application),
               field.attribute(kAXRoleAttribute) as? String == snapshot.role,
-              let owner = field.optionalElement(kAXWindowAttribute).flatMap({ $0 }), CFEqual(owner, window),
-              window.attribute(kAXDocumentAttribute) as? String == snapshot.document else { return false }
-        if let webArea = snapshot.webArea, let webURL = snapshot.webURL {
-            return webArea.attribute(kAXURLAttribute) as? URL == webURL &&
-                Self.same(Self.fieldSurface(field, role: snapshot.role, in: application).1, webArea)
-        }
-        return true
+              let owner = field.optionalElement(kAXWindowAttribute).flatMap({ $0 }), CFEqual(owner, window) else { return false }
+        let (surface, area) = Self.fieldSurface(field, role: snapshot.role, in: application)
+        let current = CorrectionDocument(surface: surface,
+            nativeMarker: surface == .native ? window.optionalAttribute(kAXDocumentAttribute, as: String.self) : nil,
+            webArea: area, webURL: Self.webAddress(of: area))
+        return document.permitsRead(current: current, focused: focused)
+    }
+
+    static func isTerminal(bundleIdentifier: String?, role: String?, subrole: String? = nil) -> Bool {
+        role == "AXTerminal" || subrole == "AXTerminal" || bundleIdentifier.map(terminalBundleIDs.contains) == true
     }
 
     private static let terminalBundleIDs: Set<String> = [
@@ -376,9 +428,9 @@ final class InsertionTarget {
     fileprivate static func correctionValue(_ element: AXUIElement) -> String? {
         guard !IsSecureEventInputEnabled(),
               let subrole = element.optionalAttribute(kAXSubroleAttribute, as: String.self),
-              subrole != kAXSecureTextFieldSubrole,
+              subrole != kAXSecureTextFieldSubrole, subrole != "AXTerminal",
               let protected = element.optionalAttribute("AXProtectedContent", as: Bool.self), protected != true else {
-            CorrectionDiagnostics.log.notice("field read: secure input or protection could not be ruled out")
+            CorrectionDiagnostics.log.notice("field read: terminal or secure content could not be ruled out")
             return nil
         }
         let count = element.attribute(kAXNumberOfCharactersAttribute) as? Int
@@ -539,7 +591,7 @@ struct CorrectionProbe {
     let element: AXUIElement
     let span: CorrectionSpan
     let isFocused: @MainActor () -> Bool
-    let stillInDocument: @MainActor () -> Bool
+    let canReadFinalEdit: @MainActor () -> Bool
 
     fileprivate func confirmsInsertion() -> Bool {
         guard isFocused() else {
@@ -556,13 +608,14 @@ struct CorrectionProbe {
         return verified
     }
 
-    func readFinalEdit() -> String? {
-        guard stillInDocument() else {
+    func readFinalEdit(readValue: @MainActor (AXUIElement) -> String? = InsertionTarget.correctionValue) -> String? {
+        // A span hash checks the edit, not the document. Establish identity before touching field text.
+        guard canReadFinalEdit() else {
             CorrectionDiagnostics.log.notice("edit read: original field is no longer identifiable")
             return nil
         }
-        guard let field = InsertionTarget.correctionValue(element) else { return nil }
-        guard stillInDocument() else {
+        guard let field = readValue(element) else { return nil }
+        guard canReadFinalEdit() else {
             CorrectionDiagnostics.log.notice("edit read: original field changed during read")
             return nil
         }
@@ -585,7 +638,7 @@ enum TextInsertion {
 
     static func allows(_ text: String, in target: InsertionTarget) -> Bool {
         guard let method = target.method else { return false }
-        return !method.requiresSingleLine || isSingleLineTerminalText(text)
+        return !(target.terminal || method.requiresSingleLine) || isSingleLineTerminalText(text)
     }
 
     /// A posted paste doesn't have an acknowledgement in macOS.

@@ -11,11 +11,8 @@ struct CorrectionReview: Equatable, Identifiable {
 
     var canSaveAutomatically: Bool {
         guard !requiresReview, scopedRule == nil, rule.from.count + rule.to.count <= 42 else { return false }
-        // Keep automatic rules narrower than suggestions: no phrase rewrites,
-        // short words/initials, or casing-only changes to ordinary words.
         return [rule.from, rule.to].allSatisfy { $0.count >= 3 && !$0.contains(where: \.isWhitespace) } &&
-            (rule.from.caseInsensitiveCompare(rule.to) != .orderedSame ||
-                rule.to.dropFirst().contains(where: \.isUppercase))
+            CorrectionCandidate.hasAutomaticSpellingEvidence(from: rule.from, to: rule.to)
     }
 }
 
@@ -49,6 +46,7 @@ enum CorrectionCandidate {
     private static let sensitiveLabelPairs: Set<String> = [
         "api key", "api token", "access token", "auth token", "private key", "recovery code", "verification code"
     ]
+    private static let compactSensitiveLabels = Set(sensitiveLabelPairs.map { $0.replacingOccurrences(of: " ", with: "") })
 
     enum Rejection: String {
         case unchanged, tooLong, notOneShortWordReplacement, surroundingOrSeparateChanges
@@ -135,7 +133,13 @@ enum CorrectionCandidate {
             onReject(.ruleWouldChangeOtherText)
             return nil
         }
-        return .init(rule: rule, scopedRule: scopedRule, requiresReview: isSpokenLetter || requiresContext)
+        // Capitalization and edit distance suggest candidates, not whether the user
+        // corrected a spelling or meant a different name (even in a sentence).
+        let mayBeNameChange = removed.count == 1 && inserted.count == 1 &&
+            (from.contains(where: \.isUppercase) || to.contains(where: \.isUppercase)) &&
+            spelling(from) != spelling(to) && !hasAutomaticSpellingEvidence(from: rule.from, to: rule.to)
+        return .init(rule: rule, scopedRule: scopedRule,
+                     requiresReview: isSpokenLetter || requiresContext || mayBeNameChange)
     }
 
     private static func isSingleInteriorLetterDeletion(from: Substring, to: Substring) -> Bool {
@@ -165,7 +169,11 @@ enum CorrectionCandidate {
     }
 
     private static func exactlyApplies(_ rule: DictionaryCorrection, to original: String, yielding edited: String) -> Bool {
-        DictionaryPhrase.replace(in: original, corrections: [rule]).utf8.elementsEqual(edited.utf8)
+        // Check both policies: accepting the suggestion must reproduce the edit,
+        // without relaxing the existing check for other occurrences in the source.
+        let learned = DictionaryCorrection(from: rule.from, to: rule.to, source: .approvedLearned)
+        return DictionaryPhrase.replace(in: original, corrections: [rule]).utf8.elementsEqual(edited.utf8) &&
+            DictionaryPhrase.replace(in: original, corrections: [learned]).utf8.elementsEqual(edited.utf8)
     }
 
     private static func tokens(in text: String) -> [Substring] {
@@ -213,8 +221,9 @@ enum CorrectionCandidate {
     }
 
     private static func isNearSensitiveLabel(_ words: ArraySlice<Substring>, in tokens: [Substring]) -> Bool {
-        let vicinity = tokens[max(0, words.startIndex - 4)..<min(tokens.count, words.endIndex + 2)].map { $0.lowercased() }
-        return vicinity.contains(where: sensitiveLabels.contains) ||
+        let vicinity = tokens[max(0, words.startIndex - 6)..<min(tokens.count, words.endIndex + 6)]
+            .flatMap { $0.lowercased().split { !$0.isLetter && !$0.isNumber } }
+        return vicinity.contains { sensitiveLabels.contains(String($0)) || compactSensitiveLabels.contains(String($0)) } ||
             zip(vicinity, vicinity.dropFirst()).contains { sensitiveLabelPairs.contains("\($0.0) \($0.1)") }
     }
 
@@ -231,8 +240,25 @@ enum CorrectionCandidate {
         guard !nearNumber, Set(oldWords.dropFirst().dropLast()).isDisjoint(with: newWords),
               Set(newWords.dropFirst().dropLast()).isDisjoint(with: oldWords) else { return false }
         return looksLikeName(inserted, old: old, new: new) ||
-            (removed.count == 1 && inserted.count == 1 && looksLikeLowercaseTypo(from: removed[removed.startIndex],
-                                                                                   to: inserted[inserted.startIndex]))
+            (removed.count == 1 && inserted.count == 1 && looksLikeKnownTypo(from: String(removed[removed.startIndex]),
+                                                                            to: String(inserted[inserted.startIndex])))
+    }
+
+    fileprivate static func hasAutomaticSpellingEvidence(from: String, to: String) -> Bool {
+        // Allow casing-only fixes for stylized names such as github → GitHub,
+        // but not changes to the spelling of a name, even if one letter differs.
+        (from.caseInsensitiveCompare(to) == .orderedSame && to.dropFirst().contains(where: \.isUppercase)) ||
+            looksLikeKnownTypo(from: from, to: to)
+    }
+
+    private static func looksLikeKnownTypo(from: String, to: String) -> Bool {
+        let lowerFrom = from.lowercased(), lowerTo = to.lowercased()
+        if from == lowerFrom && to == lowerTo { return looksLikeLowercaseTypo(from: from[...], to: to[...]) }
+        // A leading capital may simply start the sentence. Require the same casing
+        // pattern and a known misspelling; don't generalize a structural guess.
+        return from.first?.isUppercase == true && to.first?.isUppercase == true &&
+            from.dropFirst() == lowerFrom.dropFirst() && to.dropFirst() == lowerTo.dropFirst() &&
+            lowercaseTypos[lowerFrom] == lowerTo
     }
 
     private static func looksLikeLowercaseTypo(from old: Substring, to new: Substring) -> Bool {
@@ -262,8 +288,8 @@ enum CorrectionCandidate {
         guard shared >= 2, shared * 2 >= max(old.count, new.count) else { return false }
         if words.contains(where: hasInternalCapital) { return true } // SwiftUI, PloverCRM, or an acronym
 
-        // A leading capital alone is weak evidence. Require a small spelling change,
-        // e.g. Jon → John, rather than treating other capitalized words as corrections.
+        // A leading capital and a small spelling change are enough to suggest
+        // explicit review, not enough to infer a correction.
         return difference.count <= (min(old.count, new.count) >= 8 ? 4 : 2)
     }
 }

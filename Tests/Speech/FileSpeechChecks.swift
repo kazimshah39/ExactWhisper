@@ -43,9 +43,27 @@ struct FileSpeechChecks {
         let copy = work.appending(path: source.lastPathComponent, directoryHint: .notDirectory)
         try FileManager.default.copyItem(at: source, to: copy)
         let previous = try await FileSpeechInput.open(copy)
+        let modified = try FileManager.default.attributesOfItem(atPath: copy.path)[.modificationDate] as! Date
+        let writer = try FileHandle(forWritingTo: copy)
+        let size = try writer.seekToEnd()
+        try writer.seek(toOffset: size - 1)
+        let originalByte = try FileHandle(forReadingFrom: copy)
+        try originalByte.seek(toOffset: size - 1)
+        let byte = try originalByte.read(upToCount: 1)?.first ?? 0
+        try originalByte.close()
+        try writer.write(contentsOf: Data([byte ^ 1]))
+        try writer.close()
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: copy.path)
+        let changed = work.appending(path: "changed.wav")
+        do {
+            try await previous.writeWAV(to: changed, limit: FileSpeechInput.appleLimit)
+            throw Failure("same-size edit with restored modification time was accepted")
+        } catch FileInputError.changed { }
+        try require(!FileManager.default.fileExists(atPath: changed.path), "revision guard leaves no output")
+
         try FileManager.default.removeItem(at: copy)
         do {
-            try await previous.writeWAV(to: work.appending(path: "changed.wav"), limit: FileSpeechInput.appleLimit)
+            try await previous.writeWAV(to: changed, limit: FileSpeechInput.appleLimit)
             throw Failure("removed source was accepted")
         } catch FileInputError.changed { }
 
