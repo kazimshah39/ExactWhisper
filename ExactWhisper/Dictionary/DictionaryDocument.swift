@@ -36,7 +36,7 @@ enum DictionaryValidation {
         let from = try field(input.from, name: "Wrong word")
         let to = try field(input.to, name: "Correct word")
         guard allowIdentity || from != to else { throw DictionaryError.unchangedCorrection }
-        return .init(from: from, to: to)
+        return .init(from: from, to: to, source: input.source)
     }
 }
 
@@ -77,7 +77,7 @@ struct DictionaryDocument: Equatable, Identifiable, Sendable {
         guard file.corrections.count <= DictionaryValidation.maximumPersonalEntries else { throw DictionaryError.tooManyEntries }
         var seen = Set<DictionaryPhrase>()
         let replacements = try file.corrections.map { entry in
-            let rule = try DictionaryValidation.correction(entry, allowIdentity: true)
+            let rule = try DictionaryValidation.correction(.init(from: entry.from, to: entry.to), allowIdentity: true)
             guard seen.insert(DictionaryPhrase(rule.from)).inserted else { throw DictionaryError.duplicate("replacement for", rule.from) }
             return rule
         }

@@ -50,7 +50,7 @@ def fixture(extra=()):
 
 
 def wait_for_launch():
-    qa.wait(lambda: 'ExactWhisper Settings' in qa.tool('windows', qa.ID, check=False), 'QA Settings missing')
+    qa.wait(lambda: 'Settings' in qa.tool('windows', qa.ID, check=False).splitlines(), 'QA Settings missing')
     page = see('settings.section.workflows', 'settings.section.plugins')
     assert 'settings.section.engines' not in page, page
 

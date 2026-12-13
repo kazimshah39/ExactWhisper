@@ -342,6 +342,9 @@ def storefront(server, cohere, fixed, compatible, out):
     see('Settings for ' + fixed.name, 'Plugin installed.', absent=(install,))
     assert server.count(fixed.route) == 2
     press(BACK)
+    see('Installed Plugins')
+    press(DISCOVER, click=True)
+    see(listing(cohere), listing(compatible), absent=(listing(fixed),))
 
     open_detail(listing(cohere), cohere.name)
     press(install_button(cohere, 'On this Mac'))
@@ -355,7 +358,9 @@ def storefront(server, cohere, fixed, compatible, out):
         card = verified_install(cohere)
     assert server.count(cohere.route) == 1 and not server.count(server.model_route)
     press(BACK)
-    see(DISCOVER, INSTALLED, absent=(TITLE,))
+    see('Installed Plugins', card, absent=(TITLE,))
+    press(DISCOVER, click=True)
+    see(listing(compatible), absent=(listing(cohere), listing(fixed)))
     press(INSTALLED, click=True)
     see('Installed Plugins', card)
     return card
@@ -497,8 +502,7 @@ def check_connector(server, release, out, shortcut):
     card = verified_install(release)
     see('connector.add', absent=(install,))
     press(BACK)
-    see(DISCOVER, INSTALLED)
-    press(INSTALLED, click=True)
+    see('Installed Plugins', card)
     open_detail(card, release.name, 'connector.add')
     model = 'qa-overlap-model'
     profiles = [('Fixture One', f'http://127.0.0.1:{server.server_port}/one'),

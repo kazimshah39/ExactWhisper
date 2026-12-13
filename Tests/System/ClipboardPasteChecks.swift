@@ -23,13 +23,13 @@ struct ClipboardPasteChecks {
             posted += 1
             return true
         }
-        precondition(pasted && posted == 1 && contents(board) == before)
+        precondition(pasted.posted && posted == 1 && contents(board) == before)
 
         let startCount = board.changeCount
         let rejected = await ClipboardPaste.perform("Refuse", on: board, settle: .zero, verify: { false }) {
             preconditionFailure("Posted without a verified target")
         }
-        precondition(!rejected && board.changeCount == startCount)
+        precondition(rejected == .notPosted && board.changeCount == startCount)
 
         var checks = 0
         let moved = await ClipboardPaste.perform("Refuse", on: board, settle: .zero, verify: {
@@ -38,44 +38,49 @@ struct ClipboardPasteChecks {
         }) {
             preconditionFailure("Posted after target focus changed")
         }
-        precondition(!moved && checks == 2 && contents(board) == before)
+        precondition(moved == .notPosted && checks == 2 && contents(board) == before)
 
         let lastMomentRejection = await ClipboardPaste.perform("Refuse", on: board, settle: .zero, verify: { true }) {
             checkStagedTranscript("Refuse", on: board)
             return false
         }
-        precondition(!lastMomentRejection && contents(board) == before)
+        precondition(lastMomentRejection == .notPosted && contents(board) == before)
 
         let newCopy = await ClipboardPaste.perform("Temporary", on: board, settle: .zero, verify: { true }) {
             board.clearContents()
             precondition(board.setString("User copy", forType: .string))
             return true
         }
-        precondition(newCopy && board.string(forType: .string) == "User copy")
+        precondition(newCopy.posted && board.string(forType: .string) == "User copy")
 
         let onQuit = await ClipboardPaste.perform("Temporary", on: board, settle: .milliseconds(5), verify: { true }) {
             NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
             precondition(board.string(forType: .string) == "User copy")
             return true
         }
-        precondition(onQuit && board.string(forType: .string) == "User copy")
+        precondition(onQuit.posted && board.string(forType: .string) == "User copy")
 
-        let item = NSPasteboardItem()
-        item.setString("Promise", forType: .init("com.apple.pasteboard.promised-file-content-type"))
-        board.clearContents()
-        precondition(board.writeObjects([item]))
-        let promiseCount = board.changeCount
-        let unsupported = await ClipboardPaste.perform("Temporary", on: board, settle: .zero, verify: { true }) {
-            preconditionFailure("Posted without a safe clipboard snapshot")
+        for marker in ["com.apple.pasteboard.promised-file-content-type", "org.nspasteboard.ConcealedType"] {
+            let item = NSPasteboardItem()
+            let type = NSPasteboard.PasteboardType(marker)
+            item.setString("Protected fixture", forType: type)
+            board.clearContents()
+            precondition(board.writeObjects([item]))
+            let protectedCount = board.changeCount
+            let unsupported = await ClipboardPaste.perform("Temporary", on: board, settle: .zero, verify: { true }) {
+                preconditionFailure("Posted without a safe clipboard snapshot")
+            }
+            precondition(unsupported == .clipboardCannotBePreserved && board.changeCount == protectedCount)
+            precondition(board.pasteboardItems?.first?.string(forType: type) == "Protected fixture")
         }
-        precondition(!unsupported && board.changeCount == promiseCount)
 
         board.clearContents()
         let empty = await ClipboardPaste.perform("Temporary", on: board, settle: .zero, verify: { true }) {
             precondition(board.string(forType: .string) == "Temporary")
             return true
         }
-        precondition(empty && board.pasteboardItems?.isEmpty == true)
+        precondition(empty.posted && board.pasteboardItems?.isEmpty == true)
+        checkRestoreFailure(on: board)
 
         precondition(TextInsertion.isSingleLineTerminalText("ExactWhisper – Türkçe"))
         for unsafe in ["one\ntwo", "one\rtwo", "one\ttwo", "one\u{0085}two", "one\u{2028}two", "\u{001B}[200~"] {
@@ -83,6 +88,24 @@ struct ClipboardPasteChecks {
         }
         checkPasteShortcutGuard()
         print("Clipboard markers and restoration, Command–V protection, and terminal text checks passed.")
+    }
+
+    private static func checkRestoreFailure(on board: NSPasteboard) {
+        let stagedCount = board.clearContents()
+        precondition(board.setString("Temporary", forType: .string))
+        let restored = ClipboardPaste.restoreClipboard(on: board, stagedCount: stagedCount, wasEmpty: false) {
+            precondition(board.pasteboardItems?.isEmpty == true)
+            return false // Simulate an AppKit restore write failure after clearing the transcript.
+        }
+        precondition(!restored && board.pasteboardItems?.isEmpty == true)
+
+        let oldCount = board.clearContents()
+        board.clearContents()
+        precondition(board.setString("New copy", forType: .string))
+        let preserved = ClipboardPaste.restoreClipboard(on: board, stagedCount: oldCount, wasEmpty: false) {
+            preconditionFailure("Attempted to restore over a new copy")
+        }
+        precondition(preserved && board.string(forType: .string) == "New copy")
     }
 
     private static func checkStagedTranscript(_ text: String, on board: NSPasteboard) {

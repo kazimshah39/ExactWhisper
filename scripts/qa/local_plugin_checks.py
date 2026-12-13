@@ -145,8 +145,6 @@ def main():
                 engine.see('plugins.detail.title', 'Download Model', action)
                 assert len(downloads) == before[0] + 1 and len(transfers) == before[1]
                 engine.press('plugins.detail.back')
-                engine.see('catalog.search', detail)
-                qa.tool('click', qa.ID, 'plugins.tab.installed')
                 installed = next(c for c in engine.settings()['connections'] if c['manifest']['id'] == identifier)
                 installed_detail = f"plugins.detail.{installed['id'].upper()}"
                 engine.see('Installed Plugins', installed_detail)

@@ -23,11 +23,22 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenu()
         controller.onNotice = { [weak self] notice in self?.indicator.show(notice, controller: self?.controller) }
+        controller.onCorrection = { [weak self] review, sourcePID in
+            guard let self, self.settingsWindow?.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+            self.indicator.offerCorrection(review, sourcePID: sourcePID, controller: self.controller) { [weak self] in
+                self?.reviewCorrection(review)
+            }
+        }
+        controller.correctionSuggestions.onItemsChanged = { [weak self] in
+            guard let self else { return }
+            self.indicator.validateCorrection(using: self.controller)
+        }
         showSettings()
         permissions.offerIfNeeded()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        indicator.hideCorrection()
         permissions.refresh()
         controller.history.refresh()
     }
@@ -61,7 +72,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
+    private func reviewCorrection(_ review: CorrectionReview) {
+        guard controller.suggestCorrections, controller.correctionSuggestions.items.contains(review) else { return }
+        showSettings()
+        // Don't replace a draft the user left open in Settings while dictating elsewhere.
+        guard settingsWindow?.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+        controller.correctionSuggestions.requestedReview = review
+    }
+
     private func showSettings() {
+        indicator.hideCorrection()
         let isFirstShow = settingsWindow == nil
         let launchScreen = isFirstShow ? NSScreen.main : nil
         let window = settingsWindow ?? makeSettingsWindow()
@@ -88,7 +108,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             fileTranscription: fileTranscription).frame(minWidth: minimum.width, minHeight: minimum.height))
         host.sizingOptions = [.minSize]
         window.contentViewController = host
-        window.title = "ExactWhisper Settings"
+        window.title = "Settings"
         window.identifier = NSUserInterfaceItemIdentifier("ExactWhisper.Settings")
         window.contentMinSize = minimum
         // Hosting can replace the initial content size before its first layout.

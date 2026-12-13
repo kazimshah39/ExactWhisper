@@ -24,7 +24,7 @@ extension SpeechRoutesChecks {
         let duplicate = try JSONSerialization.data(withJSONObject: feed)
         precondition((try? PluginCatalog.decode(duplicate)) == nil)
         let entry = try decode(fields)
-        precondition(entry.isOfficial && !entry.isConfigurable && !plugin.isLocal)
+        precondition(entry.isOfficial && !entry.isConfigurable && !plugin.isLocal && !plugin.preparesLiveTake(version: "9.0.0"))
         precondition(entry.destination == DeepgramSpeech.destination && entry.models == DeepgramSpeech.Model.allCases.map(\.rawValue))
         for changed in [["models": ["flux-general-en"]], ["destination": NSNull()],
                         ["destination": "https://example.org/v1/listen"],

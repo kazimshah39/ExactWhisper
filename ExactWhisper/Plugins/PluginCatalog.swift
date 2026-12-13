@@ -105,7 +105,7 @@ struct PluginCatalogEntry: Decodable, Identifiable, Sendable {
         return try JSONDecoder().decode(PluginManifest.self, from: JSONSerialization.data(withJSONObject: fields))
     }
 
-    private static func systemVersion(_ value: String) throws -> (Int, Int, Int) {
+    static func systemVersion(_ value: String) throws -> (Int, Int, Int) {
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3, parts.allSatisfy({ (1...4).contains($0.utf8.count) }),
               let a = Int(parts[0]), let b = Int(parts[1]), let c = Int(parts[2]), "\(a).\(b).\(c)" == value,

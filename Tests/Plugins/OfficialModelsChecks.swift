@@ -50,7 +50,7 @@ extension SpeechRoutesChecks {
         var feed = try JSONSerialization.jsonObject(with: Data(contentsOf: launchFeed)) as! [String: Any]
         var entries = feed["plugins"] as! [[String: Any]]
         let index = entries.firstIndex { $0["id"] as? String == OfficialPlugin.cohere.rawValue }!
-        let publishedCount = entries.count
+        let publishedCount = released.count
         entries[index]["models"] = models.map(\.rawValue)
         feed["plugins"] = entries
         let catalog = try PluginCatalog.decode(JSONSerialization.data(withJSONObject: feed))

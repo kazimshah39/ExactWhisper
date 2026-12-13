@@ -133,10 +133,12 @@ def main():
             installed = next(c for c in engine.settings()['connections'] if c.get('manifest', {}).get('id') == ID)
             installed_detail = 'plugins.detail.' + installed['id'].upper()
             press('plugins.detail.back')
-            engine.see('catalog.search', detail)
+            engine.see('Installed Plugins', installed_detail)
+            qa.tool('click', qa.ID, 'plugins.tab.discover')
+            assert detail not in engine.see('All Available Plugins Installed')
             assert qa.tool('state', qa.ID, 'catalog.search') == 'gpt-transcribe'
             assert qa.tool('state', qa.ID, network) == '1'
-            qa.tool('click', qa.ID, 'plugins.tab.installed')
+            press('catalog.openInstalled')
             engine.see('Installed Plugins', installed_detail, 'Existing API Connections')
             assert len(requests) == 1
             assert saved['shortcuts'][1]['primary'] == engine.settings()['shortcuts'][1]['primary']

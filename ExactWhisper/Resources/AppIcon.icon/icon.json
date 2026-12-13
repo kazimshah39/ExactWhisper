@@ -1,28 +1,39 @@
 {
-  "fill": {
-    "solid": "srgb:0.09411765,0.09411765,0.09411765,1.0"
+  "fill" : {
+    "automatic-gradient" : "srgb:0.10196,0.10196,0.10196,1.00000"
   },
-  "groups": [
+  "groups" : [
     {
-      "layers": [
+      "layers" : [
         {
-          "glass": false,
-          "image-name": "E-wave.svg",
-          "name": "E-wave"
+          "fill" : {
+            "solid" : "srgb:1.00000,1.00000,1.00000,1.00000"
+          },
+          "image-name" : "sound-waves.svg",
+          "name" : "sound-waves"
         }
       ],
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0
+      "position" : {
+        "scale" : 1.6,
+        "translation-in-points" : [
+          26,
+          0
+        ]
       },
-      "translucency": {
-        "enabled": false,
-        "value": 0
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.5
       }
     }
   ],
-  "supported-platforms": {
-    "circles": ["watchOS"],
-    "squares": "shared"
+  "supported-platforms" : {
+    "circles" : [
+      "watchOS"
+    ],
+    "squares" : "shared"
   }
 }

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import session_checks as qa
 
-SETTINGS = 'ExactWhisper Settings'
+SETTINGS = 'Settings'
 HUD = 'ExactWhisper Dictation'
 
 

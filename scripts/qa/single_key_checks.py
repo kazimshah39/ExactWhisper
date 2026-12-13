@@ -27,7 +27,7 @@ def setup(mode, routes, paste):
     settings['pasteLastKey'] = paste
     path.write_text(json.dumps(settings))
     qa.reopen(environment=True)
-    qa.wait(lambda: 'ExactWhisper Settings' in qa.tool('windows', qa.ID, check=False), 'Missing QA Settings')
+    qa.wait(lambda: 'Settings' in qa.tool('windows', qa.ID, check=False).splitlines(), 'Missing QA Settings')
     qa.tool('close', qa.ID)
     qa.activate(qa.TEXT)
 

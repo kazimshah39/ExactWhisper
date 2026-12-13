@@ -1,6 +1,6 @@
 # Release the Mac app
 
-ExactWhisper ships as one drag-to-Applications disk image for **Apple Silicon, macOS 26 or later**. App releases are separate from the [speech plugin registry](../PluginRegistry/README.md). No plugins, model weights, developer tools, or optional local artwork ship inside the disk image. There is no supported upgrade path from private development builds.
+ExactWhisper ships as one drag-to-Applications disk image for **Apple Silicon, macOS 26 or later**. App releases are separate from the [speech plugin registry](../PluginRegistry/README.md). No plugin executables, model weights, or developer tools ship inside the disk image. Plugin icons are bundled with the app and checked before signing. There is no supported upgrade path from private development builds.
 
 ## Make the disk image
 

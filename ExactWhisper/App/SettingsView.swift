@@ -49,10 +49,17 @@ struct SettingsView: View {
                 case .dictionary:
                     DictionarySettingsView(library: Binding(get: { controller.settings.dictionary }, set: { library in
                         controller.update { $0.dictionary = library }
-                    }))
+                    }), correctionLearning: Binding(get: { controller.correctionLearning }, set: { mode in
+                        controller.setCorrectionLearning(mode)
+                    }), suggestions: controller.correctionSuggestions,
+                        undoableAutoCorrection: controller.undoableAutoCorrection,
+                        undoAutoCorrection: controller.undoDictionaryCorrection)
                 case .transcribeFile:
                     FileTranscriptionView(job: fileTranscription, controller: controller, readiness: readiness)
-                case .history: DictationHistoryView(history: controller.history)
+                case .history:
+                    DictationHistoryView(history: controller.history) { from, to in
+                        try controller.saveDictionaryCorrection(from, to)
+                    }
                 case .recovery: RecoveryView(controller: controller, readiness: readiness)
                 }
             }
@@ -66,6 +73,12 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $permissions.presented) {
             PermissionsSetupView(setup: permissions, busy: controller.busy)
+        }
+        .onChange(of: controller.correctionSuggestions.requestedReview) { _, review in
+            if review != nil {
+                editor = nil
+                page = .dictionary
+            }
         }
         .onChange(of: controller.settings.shortcuts) { _, _ in permissions.refresh() }
         .onChange(of: controller.settings.pasteLastKey) { _, _ in permissions.refresh() }
@@ -86,21 +99,6 @@ struct SettingsView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 7) {
-                Image("EWaveMark")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 15, height: 15)
-                    .accessibilityHidden(true)
-                Text("ExactWhisper")
-                    .font(.headline)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.9)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 10)
-            .padding(.bottom, 14)
             ForEach(SectionName.allCases) { section in
                 Button {
                     page = section
@@ -354,7 +352,7 @@ private struct WorkflowEditor: View {
                 Section("Workflow") {
                     TextField("Name", text: $shortcut.name)
                     LabeledContent("Shortcut") { ShortcutRecorder(key: $shortcut.key, controller: controller) }
-                    EnginePicker(title: "Engine", controller: controller, readiness: readiness,
+                    EnginePicker(title: "Transcribe with", controller: controller, readiness: readiness,
                                  selection: Binding(get: { shortcut.primary }, set: { if let choice = $0 { shortcut.primary = choice } }),
                                  availability: .language(shortcut.language))
                         .accessibilityIdentifier("workflow.primary").onChange(of: shortcut.primary) { _, current in
@@ -483,7 +481,7 @@ private struct WorkflowEditor: View {
                 }
                 if let approval = controller.remoteApproval(for: backup) {
                     AudioDestinationNote(destination: approval.destination, scope: "Backup audio destination:")
-                    Toggle("Allow automatic upload if the first engine fails", isOn: Binding(
+                    Toggle("Allow automatic upload to this destination if transcription fails", isOn: Binding(
                         get: { shortcut.backupPermission == approval },
                         set: { shortcut.backupPermission = $0 ? approval : nil }
                     )).accessibilityIdentifier("workflow.approveBackup")

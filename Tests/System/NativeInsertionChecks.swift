@@ -126,7 +126,7 @@ struct NativeInsertionChecks {
             for event in events { event.post(tap: .cgSessionEventTap) }
             return true
         }
-        guard await TextInsertion.insert("auto ", target: target) else {
+        guard await TextInsertion.insert("auto ", target: target).posted else {
             quickPaste.cancel()
             throw CheckError("Automatic browser paste did not post: \(focusStatus(chrome))")
         }
@@ -135,7 +135,7 @@ struct NativeInsertionChecks {
             throw CheckError("Immediate Command–V did not paste the original clipboard exactly once: \(focusStatus(chrome))")
         }
         guard let current = await waitForTarget(in: chrome, purpose: .explicit),
-              await TextInsertion.insert("repeat ", target: current) else {
+              await TextInsertion.insert("repeat ", target: current).posted else {
             throw CheckError("Explicit browser paste did not post: \(focusStatus(chrome))")
         }
         guard await waitForWindowTitle("ExactWhisper QA 3/0: before auto clipboard repeat after", in: chrome) else {
@@ -153,11 +153,11 @@ struct NativeInsertionChecks {
         }
         press(kVK_Tab, to: chrome, flags: [])
         guard await waitForField("Other field", in: chrome),
-              !(await TextInsertion.insert("Must not move", target: stopped)) else {
+              !(await TextInsertion.insert("Must not move", target: stopped).posted) else {
             throw CheckError("A field change after stop did not block paste")
         }
         guard let nextStop = InsertionTarget.capture(purpose: .automatic),
-              await TextInsertion.insert("second field", target: nextStop),
+              await TextInsertion.insert("second field", target: nextStop).posted,
               await waitForText("second field", in: chrome) else {
             throw CheckError("A fresh capture did not paste into the second field")
         }
@@ -168,13 +168,13 @@ struct NativeInsertionChecks {
         }
         press(kVK_F9, to: chrome, flags: [])
         guard await waitForWindowTitle("ExactWhisper QA changed address", in: chrome),
-              !(await TextInsertion.insert("Must not paste", target: oldAddress)),
+              !(await TextInsertion.insert("Must not paste", target: oldAddress).posted),
               let stale = InsertionTarget.capture(purpose: .automatic) else {
             throw CheckError("Browser must reject a changed address and allow a fresh target before switching tabs")
         }
         press(kVK_ANSI_T, to: chrome)
         guard await waitForWindowTitle("New Tab", in: chrome),
-              !(await TextInsertion.insert("Must not paste", target: stale)) else {
+              !(await TextInsertion.insert("Must not paste", target: stale).posted) else {
             throw CheckError("Browser did not reject a stale tab")
         }
         print("Chrome: stop-time field selection, immediate Command–V, repeat paste, stale field/address/tab rejection, no Enter, and clipboard restoration passed.")
@@ -250,15 +250,15 @@ struct NativeInsertionChecks {
         guard let target = await waitForTarget(in: editor, purpose: .automatic) else { throw CheckError("Could not capture Zed editor") }
         let marker = "ExactWhisper-Zed-QA"
         let previousClipboard = NSPasteboard.general.string(forType: .string)
-        guard await TextInsertion.insert(marker, target: target),
+        guard await TextInsertion.insert(marker, target: target).posted,
               NSPasteboard.general.string(forType: .string) == previousClipboard,
               await saveCheck(marker, in: file, editor: editor) else { throw CheckError("Zed did not receive or save auto-paste text") }
-        guard let current = await waitForTarget(in: editor, purpose: .explicit), await TextInsertion.insert(marker, target: current),
+        guard let current = await waitForTarget(in: editor, purpose: .explicit), await TextInsertion.insert(marker, target: current).posted,
               await saveCheck(marker + marker, in: file, editor: editor) else { throw CheckError("Zed did not receive the repeat paste") }
         guard let stale = await waitForTarget(in: editor) else { throw CheckError("Could not capture original Zed tab") }
         press(kVK_ANSI_N, to: editor)
         try await Task.sleep(for: .milliseconds(450))
-        guard !(await TextInsertion.insert("Must not paste", target: stale)) else { throw CheckError("Zed accepted a stale tab") }
+        guard !(await TextInsertion.insert("Must not paste", target: stale).posted) else { throw CheckError("Zed accepted a stale tab") }
         print("Zed: auto and repeat paste, clipboard restoration, and stale tab rejection passed.")
     }
 
@@ -279,7 +279,7 @@ struct NativeInsertionChecks {
         guard let target = await waitForTarget(in: editor) else { throw CheckError("TextEdit target unavailable: \(focusStatus(editor))") }
         let count = NSPasteboard.general.changeCount
         let marker = "ExactWhisper TextEdit QA Türkçe"
-        guard await TextInsertion.insert(marker, target: target), await waitForText(marker, in: editor),
+        guard await TextInsertion.insert(marker, target: target).posted, await waitForText(marker, in: editor),
               NSPasteboard.general.changeCount == count else {
             throw CheckError("TextEdit did not insert directly without changing the clipboard")
         }
@@ -291,7 +291,7 @@ struct NativeInsertionChecks {
         }
         press(kVK_ANSI_W, to: editor)
         guard await waitForText(marker, in: editor),
-              !(await TextInsertion.insert("Wrong window", target: stale)),
+              !(await TextInsertion.insert("Wrong window", target: stale).posted),
               NSPasteboard.general.changeCount == count else {
             throw CheckError("Target accepted after leaving and returning to the same TextEdit window")
         }
@@ -311,12 +311,12 @@ struct NativeInsertionChecks {
             throw CheckError("Ghostty test pane did not open")
         }
         let count = NSPasteboard.general.changeCount
-        guard !(await TextInsertion.insert("No\nsubmit", target: target)), NSPasteboard.general.changeCount == count else {
+        guard !(await TextInsertion.insert("No\nsubmit", target: target).posted), NSPasteboard.general.changeCount == count else {
             throw CheckError("Ghostty accepted text that could submit terminal input")
         }
         let marker = "ExactWhisper-Ghostty-QA"
         guard let fresh = await waitForTarget(in: terminal),
-              await TextInsertion.insert(marker, target: fresh), await waitForText(marker, in: terminal),
+              await TextInsertion.insert(marker, target: fresh).posted, await waitForText(marker, in: terminal),
               !currentText(in: terminal).contains("Unexpected submit:"),
               NSPasteboard.general.string(forType: .string) != marker else {
             throw CheckError("Ghostty did not paste the marker without submitting")
@@ -329,7 +329,7 @@ struct NativeInsertionChecks {
         }
         press(kVK_ANSI_LeftBracket, to: terminal)
         guard await waitForText(marker, in: terminal),
-              !(await TextInsertion.insert("Wrong pane", target: stale)) else {
+              !(await TextInsertion.insert("Wrong pane", target: stale).posted) else {
             throw CheckError("Target accepted after leaving and returning to the same Ghostty pane")
         }
         print("Ghostty: guarded paste, no submission, multiline and away-and-back pane rejection passed.")

@@ -25,6 +25,19 @@ enum OfficialPlugin: String, CaseIterable, Sendable {
         return localModel(id)?.displayName
     }
 
+    /// Private take mode first ships in these signed catalog releases.
+    func preparesLiveTake(version: String?) -> Bool {
+        guard let version else { return false }
+        let minimum: (Int, Int, Int)
+        switch self {
+        case .parakeet: minimum = (1, 2, 0)
+        case .cohere: minimum = (1, 3, 0)
+        case .compatible, .deepgram: return false
+        }
+        guard let installed = try? PluginCatalogEntry.systemVersion(version) else { return false }
+        return installed >= minimum
+    }
+
     var modelIDs: [OfficialLocalModel] {
         switch self {
         case .parakeet: [.parakeetUltra, .parakeetV3, .fluidSpeechPro, .fluidSpeechMini, .parakeetV2, .nemotron]

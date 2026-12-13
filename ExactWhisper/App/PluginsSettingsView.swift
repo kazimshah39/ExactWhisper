@@ -53,8 +53,7 @@ struct PluginsSettingsView: View {
     @State private var refresh = 0
     @FocusState private var focus: FocusTarget?
 
-    private enum FocusTarget: Hashable { case back, card(UUID) }
-    private let columns = [GridItem(.adaptive(minimum: 300), spacing: 12, alignment: .top)]
+    private enum FocusTarget: Hashable { case back, row(UUID) }
 
     private enum DiscoverState {
         case loading, unavailable, notConfigured
@@ -201,10 +200,21 @@ struct PluginsSettingsView: View {
                     .accessibilityIdentifier("catalog.retry")
             }
         case .ready(let entries):
-            let matching = matchingEntries(entries)
+            let installedIDs = Set(controller.settings.connections.compactMap { $0.manifest?.id })
+            let available = entries.filter { !installedIDs.contains($0.id.uuidString.lowercased()) }
+            let matching = matchingEntries(available)
             if entries.isEmpty {
                 ContentUnavailableView("No Compatible Releases", systemImage: "puzzlepiece.extension",
                     description: Text("The catalog has no releases for this Mac."))
+            } else if available.isEmpty {
+                ContentUnavailableView {
+                    Label("All Available Plugins Installed", systemImage: "checkmark.circle")
+                } description: {
+                    Text("Manage your plugins and check for updates in Installed.")
+                } actions: {
+                    Button("Open Installed") { store.tab = .installed }
+                        .accessibilityIdentifier("catalog.openInstalled")
+                }
             } else if matching.isEmpty {
                 ContentUnavailableView {
                     Label("No Matching Plugins", systemImage: "magnifyingglass")
@@ -214,8 +224,8 @@ struct PluginsSettingsView: View {
                     Button("Clear Search and Filters") { store.query = ""; store.location = .all }
                 }
             } else {
-                LazyVGrid(columns: columns, spacing: 12) {
-                    ForEach(matching) { entry in catalogCard(entry) }
+                LazyVStack(spacing: 6) {
+                    ForEach(matching) { entry in catalogRow(entry) }
                 }
                 Text("Catalog releases are reviewed and built by ExactWhisper maintainers. Installation neither assigns a workflow nor approves sending audio.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -252,9 +262,9 @@ struct PluginsSettingsView: View {
     private func goBack(_ detail: PluginStoreState.Detail) {
         store.detail = nil
         switch detail {
-        case .listing(let entry): moveFocus(to: .card(entry.id))
-        case .installed(let id): moveFocus(to: .card(id))
-        case .appleSpeech: moveFocus(to: .card(EngineConnection.apple.id))
+        case .listing(let entry): moveFocus(to: .row(entry.id))
+        case .installed(let id): moveFocus(to: .row(id))
+        case .appleSpeech: moveFocus(to: .row(EngineConnection.apple.id))
         }
     }
 
@@ -263,21 +273,14 @@ struct PluginsSettingsView: View {
         DispatchQueue.main.async { focus = target }
     }
 
-    private func catalogCard(_ entry: PluginCatalogEntry) -> some View {
-        let installed = installedPlugin(for: entry)
-        let selections = localSelections(installed)
-        let hasUpdate = installed.map(entry.canUpdate) ?? false
-        let footer = store.installation?.id == entry.id ? (hasUpdate ? "Updating plugin…" : "Installing plugin…")
-            : hasUpdate ? "Update available" : installed == nil ? "View plugin" : "Installed"
-        return PluginStoreCard(
-            name: entry.displayName, byline: "By \(entry.author)", summary: entry.summary, artwork: artwork(for: entry),
-            badges: badges(for: entry),
-            footer: footer,
-            status: localStatus(selections), modelCount: localModelCount(selections)
+    private func catalogRow(_ entry: PluginCatalogEntry) -> some View {
+        PluginStoreRow(
+            name: entry.displayName, artwork: artwork(for: entry),
+            metadata: (badges(for: entry) + [entry.author]).joined(separator: " · "), summary: entry.summary,
+            activity: store.installation?.id == entry.id ? "Installing plugin…" : nil
         ) { openDetail(.listing(entry)) }
-            .focused($focus, equals: .card(entry.id))
+            .focused($focus, equals: .row(entry.id))
             .accessibilityIdentifier("catalog.detail.\(entry.id.uuidString)")
-            .task(id: selections) { await readiness.watch(selections, controller: controller) }
     }
 
     private var installedPage: some View {
@@ -292,13 +295,12 @@ struct PluginsSettingsView: View {
                         .accessibilityIdentifier("plugins.installFromFile")
                         .help("Review a trusted speech plugin manifest from this Mac.")
                 }
-                LazyVGrid(columns: columns, spacing: 12) {
-                    PluginStoreCard(name: "Apple Speech", byline: "Provided by macOS", summary: AppleSpeechSetup.summary,
-                                    artwork: AppleSpeechSetup.artwork, badges: AppleSpeechSetup.badges,
-                                    footer: "Manage languages", status: nil) { openDetail(.appleSpeech) }
-                        .focused($focus, equals: .card(EngineConnection.apple.id))
+                LazyVStack(spacing: 6) {
+                    PluginStoreRow(name: "Apple Speech", artwork: AppleSpeechSetup.artwork,
+                                   metadata: "On-device · Manage languages") { openDetail(.appleSpeech) }
+                        .focused($focus, equals: .row(EngineConnection.apple.id))
                         .accessibilityIdentifier("plugins.detail.appleSpeech")
-                    ForEach(plugins) { connection in installedCard(connection) }
+                    ForEach(plugins) { connection in installedRow(connection) }
                 }
                 if !existingAPIs.isEmpty {
                     Text("Existing API Connections").font(.headline).accessibilityAddTraits(.isHeader).padding(.top, 10)
@@ -319,21 +321,23 @@ struct PluginsSettingsView: View {
         }
     }
 
-    private func installedCard(_ connection: EngineConnection) -> some View {
+    private func installedRow(_ connection: EngineConnection) -> some View {
         let selections = localSelections(connection)
-        return PluginStoreCard(
-            name: connection.displayName, byline: sourceLabel(connection), summary: listing(for: connection)?.summary,
-            artwork: artwork(for: connection), badges: badges(for: connection),
-            footer: listing(for: connection)?.canUpdate(connection) == true ? "Update available" : "Manage plugin",
+        let entry = listing(for: connection)
+        let updating = store.installation?.isUpdate == true && entry?.id == store.installation?.id
+        return PluginStoreRow(
+            name: connection.displayName, artwork: artwork(for: connection),
+            metadata: (badges(for: connection) + [sourceLabel(connection)]).joined(separator: " · "),
+            activity: updating ? "Updating plugin…" : entry?.canUpdate(connection) == true ? "Update available" : nil,
             status: localStatus(selections), modelCount: localModelCount(selections)
         ) { openDetail(.installed(connection.id)) }
-            .focused($focus, equals: .card(connection.id))
+            .focused($focus, equals: .row(connection.id))
             .accessibilityIdentifier("plugins.detail.\(connection.id.uuidString)")
             .task(id: selections) { await readiness.watch(selections, controller: controller) }
     }
 
-    private func localSelections(_ connection: EngineConnection?) -> Set<ModelReadiness.Selection> {
-        guard let connection, let plugin = connection.officialPlugin, plugin.isLocal else { return [] }
+    private func localSelections(_ connection: EngineConnection) -> Set<ModelReadiness.Selection> {
+        guard let plugin = connection.officialPlugin, plugin.isLocal else { return [] }
         return Set(connection.models.compactMap { id in
             guard plugin.localModel(id) != nil else { return nil }
             return .init(choice: .init(connectionID: connection.id, model: id), language: nil, checksLanguage: false)
@@ -542,15 +546,16 @@ struct PluginsSettingsView: View {
     }
 
     private func legacyAPICard(_ connection: EngineConnection) -> some View {
-        card {
-            HStack(alignment: .top, spacing: 12) {
-                pluginIcon("network")
-                VStack(alignment: .leading, spacing: 4) {
+        card(verticalPadding: 8) {
+            HStack(spacing: 10) {
+                PluginArtwork(official: nil, network: true)
+                VStack(alignment: .leading, spacing: 2) {
                     Text(connection.name).font(.headline)
                     if let destination = connection.destination {
                         Text(verbatim: destination).font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Button("Edit") { sheet = .api(connection) }.accessibilityLabel("Edit \(connection.name)")
                 removeButton(connection)
@@ -565,21 +570,13 @@ struct PluginsSettingsView: View {
             .fixedSize()
     }
 
-    private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    private func card<Content: View>(verticalPadding: CGFloat = 12, @ViewBuilder content: () -> Content) -> some View {
         content()
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, verticalPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.background, in: RoundedRectangle(cornerRadius: 10))
             .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.separator) }
-    }
-
-    private func pluginIcon(_ symbol: String) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 16, weight: .medium))
-            .foregroundStyle(Color.accentColor)
-            .frame(width: 36, height: 36)
-            .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            .accessibilityHidden(true)
     }
 
     private func startInstallation(_ entry: PluginCatalogEntry, updating: Bool = false) {
@@ -595,6 +592,12 @@ struct PluginsSettingsView: View {
                     try await controller.updateCatalogPlugin(entry, from: catalog, onStatus: status)
                 } else {
                     try await controller.installCatalogPlugin(entry, from: catalog, onStatus: status)
+                    // Follow the install only if the user is still on this listing.
+                    if case .listing(let current) = store.detail, current.id == entry.id,
+                       let installed = installedPlugin(for: entry) {
+                        store.tab = .installed
+                        openDetail(.installed(installed.id))
+                    }
                 }
                 if controller.settingsMessage == nil {
                     store.feedback[entry.id] = .success(updating ? "Plugin updated." : "Plugin installed.")
@@ -669,7 +672,7 @@ struct PluginsSettingsView: View {
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(height: min(CGFloat(affected.count) * 40, 160))
-                Text("These engine selections will stay saved but unavailable. Existing fallback settings still apply.")
+                Text("These choices stay saved but won’t be available. Backup settings still apply.")
             }
             HStack {
                 Spacer()
@@ -692,7 +695,7 @@ struct PluginsSettingsView: View {
         let isPrimary = shortcut.primary.connectionID == connection.id
         let isBackup = shortcut.backup?.connectionID == connection.id
         if isPrimary && isBackup { return "Primary and backup" }
-        return isPrimary ? "Primary engine" : "Backup engine"
+        return isPrimary ? "Primary" : "Backup"
     }
 }
 

@@ -4,7 +4,7 @@
 
 1. Keep [fixed-reply.sh](fixed-reply.sh) somewhere you control. Make it executable with `chmod +x /absolute/path/to/fixed-reply.sh`.
 2. Copy [fixed-reply.manifest.json](fixed-reply.manifest.json) and replace its `executable` placeholder with the script’s actual absolute path. Leave `destination` set to `null`.
-3. In ExactWhisper Settings → **Plugins**, choose **Install from File…** and select the copied manifest. Review the name, executable, and audio destination before installing. Assign **Fixed Reply Sample · fixed-reply** to a shortcut and use it in TextEdit. Expect `ExactWhisper sample plugin is working.` regardless of what you say.
+3. In ExactWhisper, open **Settings → Plugins**, choose **Install from File…** and select the copied manifest. Review the name, executable, and audio destination before installing. Assign **Fixed Reply Sample · fixed-reply** to a shortcut and use it in TextEdit. Expect `ExactWhisper sample plugin is working.` regardless of what you say.
 
 This checks routing, not speech recognition. The script consumes one request but never reads the WAV or uses the network. There is no automatic download or update. Moving the executable breaks that connection until you install it with the correct path again.
 

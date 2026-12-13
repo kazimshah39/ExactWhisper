@@ -229,14 +229,11 @@ final class HotkeyRegistry {
             suspectedLostCarbon.remove(id)
             ensureReleaseWatch()
         } else {
-            guard carbonDown.remove(id) != nil else { return }
+            guard carbonDown.contains(id) else { return }
             suspectedLostCarbon.remove(id)
-            // On some chords, Carbon releases when the modifier goes up, even
-            // though the actual trigger key is still down.
-            if PhysicalModifier.keyIsDown(binding.keyCode) {
-                carbonDown.insert(id)
-                return
-            }
+            // Carbon may release on a modifier key-up; only re-arm once the trigger key is up.
+            guard !PhysicalModifier.keyIsDown(binding.keyCode) else { return }
+            carbonDown.remove(id)
         }
         handler?(binding.id, isDown)
     }

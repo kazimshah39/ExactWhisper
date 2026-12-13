@@ -54,6 +54,9 @@ app_plist="$app/Contents/Info.plist"
    $(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "$app_plist") == 26.0 &&
    $(lipo -archs "$app/Contents/MacOS/ExactWhisper") == arm64 ]] || fail 'Unexpected app identity, version, OS requirement or architecture.'
 
+# Catch missing artwork in the clean release checkout before signing or notarizing.
+bash scripts/check-macos.sh artwork "$app"
+
 # There is no nested code to sign. If that changes, sign it from the inside out.
 codesign --force --timestamp --options runtime --entitlements build/Generated/ExactWhisper.entitlements \
     --sign "$identity" "$app"

@@ -81,14 +81,14 @@ def main():
         qa.wait(lambda: 'plugins.detail.title' in qa_ui.dump(), 'Installed plugin detail did not open')
         qa.tool('perform', qa.ID, f"plugins.remove.{plugin['id'].upper()}")
         qa.wait(lambda: 'Affected workflows' in qa_ui.dump() and 'Fixed QA' in qa_ui.dump()
-                and 'Primary engine' in qa_ui.dump(), 'Removal did not name the affected shortcut and route')
+                and 'Primary' in qa_ui.dump(), 'Removal did not name the affected shortcut and route')
         qa.tool('perform', qa.ID, 'plugins.confirmRemove')
         qa.wait(lambda: detail not in qa_ui.dump() and 'plugins.detail.appleSpeech' in qa_ui.dump(),
                 'Installed section did not refresh')
         updated = json.loads(qa_ui.SETTINGS.read_text())
         assert updated['shortcuts'][1]['primary'] == route and len(updated['connections']) == 1
         qa_ui.section('workflows')
-        assert 'Unavailable engine' in qa_ui.dump()
+        assert 'Unavailable choice' in qa_ui.dump()
         assert manifest.is_file()
         print('Offline Discover and Installed tabs, Engines separation, UI import and trust review, persisted ID, '
               'real shortcut/plugin dictation, and named removal warning with saved route left unavailable passed.', flush=True)
