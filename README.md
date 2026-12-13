@@ -12,6 +12,8 @@
 
 <p align="center">
   <strong><a href="https://github.com/kazimshah39/ExactWhisper/releases/download/v0.2.2/ExactWhisper-0.2.2-arm64.dmg">Download for Mac</a></strong> ·
+  <a href="https://snipnfix.com/apps/exactwhisper">Website</a> ·
+  <a href="https://snipnfix.com/apps/exactwhisper/guides">User guides</a> ·
   <a href="https://github.com/kazimshah39/ExactWhisper/releases/tag/v0.2.2">Release notes</a><br>
   Requires an Apple Silicon Mac with macOS 26 or later.
 </p>
@@ -20,15 +22,7 @@
 
 Open the downloaded `.dmg`, drag **ExactWhisper** into **Applications**, then open it from there. The app is signed with Developer ID and notarized by Apple. No Xcode or Homebrew is needed.
 
-### Try your first dictation
-
-1. Open ExactWhisper and choose **Allow Microphone**. Paste at the cursor uses Accessibility and is optional. The default shortcut doesn’t need Input Monitoring.
-2. In **Workflows**, follow the Apple Speech setup if prompted. macOS may need to download language files. You don’t need an account or a plugin.
-3. Press **Option–Space**, say a short sentence, then press **Option–Space** again. Open **History** to see and copy what you said, even if paste at the cursor is off.
-
-Auto-paste uses the cursor you’re at when you stop recording, including in Ghostty. If ExactWhisper detects that you moved after stopping, it skips the paste. Use **Paste Last Dictation** or copy from History.
-
-Closing Settings hides the Dock icon without stopping dictation. Reopen ExactWhisper from Applications or Spotlight to see Settings. Use **Quit ExactWhisper** to stop it.
+See [Getting started](https://snipnfix.com/apps/exactwhisper/guides/getting-started) to set up Apple Speech and make your first dictation. Visit [support](https://snipnfix.com/apps/exactwhisper/support) for troubleshooting and private help.
 
 ## Features
 
