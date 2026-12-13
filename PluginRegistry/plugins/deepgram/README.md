@@ -4,7 +4,7 @@ Transcribe completed dictation or a saved audio or video file with **Nova-3** or
 
 ## Set up
 
-On ExactWhisper 0.2.2 or later, install **Deepgram** from **Plugins → Discover**, then add your key in **Plugins → Installed → Deepgram**. [Create a key in the Deepgram Console](https://console.deepgram.com/). ExactWhisper saves the key in your Mac’s Keychain; saving it does not contact Deepgram or approve audio uploads.
+Once a signed release is listed in **Plugins → Discover**, install **Deepgram**, then add your key in **Plugins → Installed → Deepgram**. [Create a key in the Deepgram Console](https://console.deepgram.com/). ExactWhisper saves the key in your Mac’s Keychain; saving it does not contact Deepgram or approve audio uploads.
 
 - In **Workflows**, choose **Deepgram · Nova-3** or **Deepgram · Nova-2** and choose a language. Use **Automatic / Multilingual** for Nova-3 to recognize supported languages in the same recording. Nova-2’s automatic mode recognizes English and Spanish; for another supported language, pick it explicitly. Use Nova-3 unless you need Nova-2.
 - Review `https://api.deepgram.com/v1/listen` before saving a remote workflow. A backup uses the same destination but requires separate approval. **Transcribe File** asks for approval for each file, and **Recovery** uses the normal retry approval rules.

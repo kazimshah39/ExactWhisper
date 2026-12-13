@@ -152,7 +152,7 @@ enum FileInputError: LocalizedError, Equatable {
         case .noAudio: "This file doesn’t have a readable audio track."
         case .changed: "The file changed or moved. Choose it again before transcribing."
         case .storage: "Couldn’t prepare the audio. Check available space on this Mac and try again."
-        case .tooLong(let minutes): "This engine supports files up to \(minutes) minutes. Choose another engine or trim the file and try again."
+        case .tooLong(let minutes): "The file limit for this choice is \(minutes) minutes. Trim the file or choose another transcription option."
         }
     }
 }

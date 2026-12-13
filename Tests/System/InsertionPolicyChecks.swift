@@ -77,6 +77,28 @@ struct InsertionPolicyChecks {
             precondition(event.flags.rawValue == CGEventFlags.maskCommand.rawValue | 0x0008)
             precondition(event.getIntegerValueField(.keyboardEventKeycode) == Int64(key))
         }
-        print("Insertion policy passed: native, browser and opaque editors; Command–V reservation; automatic vs. explicit targets; protected controls; input changes after stop; paste events.")
+        correctionSpan()
+        print("Insertion policy passed: target safety, clipboard paste events, and exact correction spans.")
+    }
+
+    private static func correctionSpan() {
+        let original = "👨‍👩‍👧 Jon | replace | café"
+        let selection = (original as NSString).range(of: "replace")
+        guard let span = CorrectionSpan(field: original, selection: selection, inserted: "Ask Jon tomorrow.") else {
+            preconditionFailure("A valid UTF-16 selection must be supported")
+        }
+        let pasted = "👨‍👩‍👧 Jon | Ask Jon tomorrow. | café"
+        let caret = NSRange(location: selection.location + "Ask Jon tomorrow.".utf16.count, length: 0)
+        precondition(span.verifiesInsertion(field: pasted, selection: caret))
+        precondition(!span.verifiesInsertion(field: original, selection: caret))
+        precondition(!span.verifiesInsertion(field: pasted, selection: selection))
+        precondition(span.editedText(in: "👨‍👩‍👧 Jon | Ask John tomorrow. | café") == "Ask John tomorrow.")
+        precondition(span.editedText(in: "👨‍👩‍👧 Jane | Ask Jon tomorrow. | café") == nil)
+        precondition(span.editedText(in: "👨‍👩‍👧 Jon | Ask John tomorrow. | cafe") == nil)
+        precondition(span.editedText(in: pasted) == span.inserted) // Undo restores the baseline.
+        precondition(CorrectionSpan(field: original, selection: NSRange(location: 1, length: 0), inserted: "Jon") == nil)
+        precondition(CorrectionSpan(field: original, selection: NSRange(location: Int.max, length: 1), inserted: "Jon") == nil)
+        precondition(CorrectionSpan(field: String(repeating: "a", count: CorrectionSpan.maximumFieldLength + 1),
+                                    selection: NSRange(location: 0, length: 0), inserted: "Jon") == nil)
     }
 }

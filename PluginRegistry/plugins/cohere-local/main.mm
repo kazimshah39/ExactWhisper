@@ -91,28 +91,28 @@ NSString* languageCode(id value) {
     return [supported containsObject:base] ? base : nil;
 }
 
-NSDictionary* readRequest() {
-    std::array<uint8_t, maxRequest + 1> bytes;
-    const size_t n = fread(bytes.data(), 1, bytes.size(), stdin);
-    if (ferror(stdin) || !feof(stdin) || n < 2 || n > maxRequest || bytes[n - 1] != '\n' ||
-        memchr(bytes.data(), '\n', n - 1) != nullptr) {
-        return nil;
+NSDictionary* readFrame(int protocolVersion, bool final) {
+    std::array<uint8_t, maxRequest> bytes;
+    for (size_t n = 0; n < bytes.size(); ++n) {
+        const int byte = getchar();
+        if (byte <= 0) return nil;
+        if (byte != '\n') {
+            bytes[n] = static_cast<uint8_t>(byte);
+            continue;
+        }
+        if (final && (getchar() != EOF || ferror(stdin))) return nil;
+        // Foundation also accepts UTF-16/32 JSON; the wire only accepts UTF-8.
+        NSData* data = [NSData dataWithBytes:bytes.data() length:n];
+        if (![[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]) return nil;
+        id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![object isKindOfClass:NSDictionary.class]) return nil;
+        NSDictionary* request = object;
+        NSNumber* version = request[@"version"];
+        if (![version isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)version) == CFBooleanGetTypeID() ||
+            ![version isEqualToNumber:@(protocolVersion)]) return nil;
+        return request;
     }
-    // Foundation also accepts UTF-16/32 JSON; this protocol is strictly UTF-8.
-    NSData* data = [NSData dataWithBytes:bytes.data() length:n - 1];
-    if (memchr(bytes.data(), 0, n - 1) || ![[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]) {
-        return nil;
-    }
-    id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    if (![object isKindOfClass:NSDictionary.class]) return nil;
-    NSDictionary* request = object;
-    NSNumber* version = request[@"version"];
-    if (![version isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)version) == CFBooleanGetTypeID() ||
-        ![version isEqualToNumber:@1] ||
-        request.count != (request[@"language"] ? 5 : 4)) {
-        return nil;
-    }
-    return request;
+    return nil;
 }
 
 uint16_t le16(const uint8_t* p) { return uint16_t(p[0]) | (uint16_t(p[1]) << 8); }
@@ -174,7 +174,25 @@ bool readWAV(const char* path, std::vector<float>& samples, bool& silent) {
     return true;
 }
 
-NSString* transcribeLegacy(const char* model, const std::vector<float>& samples, const char* language) {
+struct LoadedModel {
+    std::unique_ptr<cohere_context, decltype(&cohere_free)> legacy{nullptr, cohere_free};
+    std::unique_ptr<cohere_v2_context, decltype(&cohere_v2_free)> v2{nullptr, cohere_v2_free};
+
+    bool load(Backend backend, const char* model, const char* language);
+    NSString* transcribe(const std::vector<float>& samples, const char* language) const;
+};
+
+bool LoadedModel::load(Backend backend, const char* model, const char* language) {
+    // No plugin cache writes or ggml debugger subprocess, even on an internal abort.
+    if (setenv("GGML_METAL_PIPELINE_CACHE_DISABLE", "1", 1) != 0 ||
+        setenv("GGML_NO_BACKTRACE", "1", 1) != 0) return false;
+    crispasr_set_gpu_backend_pref("metal");
+    if (backend == Backend::v2) {
+        auto params = cohere_v2_context_default_params();
+        params.verbosity = 0;
+        v2.reset(cohere_v2_init_from_file(model, params));
+        return bool(v2);
+    }
     auto params = cohere_context_default_params();
     params.verbosity = 0;
     // Match ggml's reduction capability check. Without reductions, the legacy
@@ -182,87 +200,95 @@ NSString* transcribeLegacy(const char* model, const std::vector<float>& samples,
     // Use the same model on the CPU instead of attempting partial GPU offload.
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     params.use_gpu = [device supportsFamily:MTLGPUFamilyApple7] || [device supportsFamily:MTLGPUFamilyMetal3];
-    std::unique_ptr<cohere_context, decltype(&cohere_free)> context(cohere_init_from_file(model, params), cohere_free);
-    if (!context) return nil;
-    // A language mismatch in this backend normally substitutes a language.
-    // Refuse that if the GGUF carries a list rather than guessing for the user.
-    const int count = cohere_n_supported_languages(context.get());
-    if (count > 0) {
-        int i = 0;
-        for (; i < count; ++i) {
-            const char* supported = cohere_supported_language(context.get(), i);
-            if (supported && strcmp(supported, language) == 0) break;
-        }
-        if (i == count) return nil;
+    legacy.reset(cohere_init_from_file(model, params));
+    if (!legacy) return false;
+    // Refuse a language mismatch instead of letting the backend substitute one.
+    const int count = cohere_n_supported_languages(legacy.get());
+    for (int i = 0; i < count; ++i) {
+        const char* supported = cohere_supported_language(legacy.get(), i);
+        if (supported && strcmp(supported, language) == 0) return true;
     }
-    std::unique_ptr<char, decltype(&free)> text(
-        cohere_transcribe(context.get(), samples.data(), static_cast<int>(samples.size()), language), free);
-    return text ? [NSString stringWithUTF8String:text.get()] : nil;
+    return count <= 0;
 }
 
-NSString* transcribe() {
-    NSDictionary* request = readRequest();
-    id settings = request[@"settings"];
-    NSString* language = languageCode(request[@"language"]);
-    const Model* choice = allowedModel(request[@"model"]);
-    if (!choice || ![settings isKindOfClass:NSDictionary.class] || [settings count] != 1 || !language ||
-        (choice->backend == Backend::legacy && [language isEqualToString:@"auto"])) {
-        return nil;
+NSString* LoadedModel::transcribe(const std::vector<float>& samples, const char* language) const {
+    if (legacy) {
+        std::unique_ptr<char, decltype(&free)> text(
+            cohere_transcribe(legacy.get(), samples.data(), static_cast<int>(samples.size()), language), free);
+        return text ? [NSString stringWithUTF8String:text.get()] : nil;
     }
-    const char* model = localPath(settings[@"modelPath"], 512);
-    const char* audio = localPath(request[@"audioPath"], PATH_MAX - 1);
-    if (!model || !audio) return nil;
-
-    // Only the host downloads/hashes the approved file in managed storage.
-    // Reject missing, mismatched-size or non-GGUF files before calling the loader.
-    File gguf(model);
-    char magic[4];
-    if (gguf.size() != choice->bytes || pread(gguf.fd, magic, sizeof(magic), 0) != sizeof(magic) ||
-        memcmp(magic, "GGUF", sizeof(magic)) != 0) {
-        return nil;
-    }
-    bool silent;
-    std::vector<float> samples;
-    if (!readWAV(audio, samples, silent)) return nil;
-    if (silent) return @"";
-
-    // No plugin cache writes or ggml debugger subprocess, even on an internal abort.
-    if (setenv("GGML_METAL_PIPELINE_CACHE_DISABLE", "1", 1) != 0 ||
-        setenv("GGML_NO_BACKTRACE", "1", 1) != 0) {
-        return nil;
-    }
-    crispasr_set_gpu_backend_pref("metal");
-    if (choice->backend == Backend::legacy) return transcribeLegacy(model, samples, language.UTF8String);
-    auto params = cohere_v2_context_default_params();
-    params.verbosity = 0;
-    std::unique_ptr<cohere_v2_context, decltype(&cohere_v2_free)> context(
-        cohere_v2_init_from_file(model, params), cohere_v2_free);
-    if (!context) return nil;
     auto* transcript = cohere_v2_transcribe_with_timestamps(
-        context.get(), samples.data(), static_cast<int>(samples.size()), language.UTF8String, "verbatim", false);
+        v2.get(), samples.data(), static_cast<int>(samples.size()), language, "verbatim", false);
     std::unique_ptr<cohere_v2_result, decltype(&cohere_v2_result_free)> result(transcript, cohere_v2_result_free);
     return result && result->text ? [NSString stringWithUTF8String:result->text] : nil;
 }
 
-int reply(NSString* text) {
+bool validModelFile(const char* path, off_t bytes) {
+    if (!path) return false;
+    // Only the host downloads/hashes the approved file in managed storage.
+    File file(path);
+    char magic[4];
+    return file.size() == bytes && pread(file.fd, magic, sizeof(magic), 0) == sizeof(magic) &&
+           memcmp(magic, "GGUF", sizeof(magic)) == 0;
+}
+
+NSString* transcribe(int version) {
+    const bool preparing = version == 2;
+    NSDictionary* request = readFrame(version, !preparing);
+    if (request.count != (request[@"language"] ? 5 : 4) - (preparing ? 1 : 0)) return nil;
+    const Model* choice = allowedModel(request[@"model"]);
+    NSString* language = languageCode(request[@"language"]);
+    if (!choice || !language || (choice->backend == Backend::legacy && [language isEqualToString:@"auto"])) return nil;
+    id modelPath;
+    if (preparing) {
+        // A setup frame has no audio. Any extra field fails the count check above.
+        modelPath = request[@"modelPath"];
+    } else {
+        id settings = request[@"settings"];
+        if (![settings isKindOfClass:NSDictionary.class] || [settings count] != 1) return nil;
+        modelPath = settings[@"modelPath"];
+    }
+    const char* model = localPath(modelPath, 512);
+    if (!validModelFile(model, choice->bytes)) return nil;
+
+    LoadedModel loaded;
+    NSDictionary* audioFrame = request;
+    if (preparing) {
+        if (!loaded.load(choice->backend, model, language.UTF8String)) return nil;
+        if (fputs("{\"version\":2,\"ready\":true}\n", stdout) == EOF || fflush(stdout) != 0) return nil;
+        audioFrame = readFrame(2, true);
+        if (audioFrame.count != 2) return nil;
+    }
+    const char* audio = localPath(audioFrame[@"audioPath"], PATH_MAX - 1);
+    bool silent;
+    std::vector<float> samples;
+    if (!audio || !readWAV(audio, samples, silent)) return nil;
+    if (silent) return @"";
+    if (!preparing && !loaded.load(choice->backend, model, language.UTF8String)) return nil;
+    return loaded.transcribe(samples, language.UTF8String);
+}
+
+int reply(NSString* text, int version) {
     if (text) {
-        NSData* json = [NSJSONSerialization dataWithJSONObject:@{@"version": @1, @"text": text} options:0 error:nil];
+        NSData* json = [NSJSONSerialization dataWithJSONObject:@{@"version": @(version), @"text": text} options:0 error:nil];
         if (json && json.length < maxResponse && !memchr(json.bytes, '\n', json.length)) {
             return fwrite(json.bytes, 1, json.length, stdout) == json.length && fputc('\n', stdout) != EOF ? 0 : 1;
         }
     }
-    return fputs("{\"version\":1,\"error\":\"transcription_failed\"}\n", stdout) >= 0 ? 0 : 1;
+    return fprintf(stdout, "{\"version\":%d,\"error\":\"transcription_failed\"}\n", version) >= 0 ? 0 : 1;
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc != 1 && (argc != 2 || strcmp(argv[1], "--prepare-take") != 0)) return 1;
+    const int version = argc == 2 ? 2 : 1;
     @autoreleasepool {
         NSString* text = nil;
         try {
-            text = transcribe();
+            text = transcribe(version);
         } catch (const std::exception&) {
             // Keep implementation details out of the protocol response.
         }
-        return reply(text);
+        return reply(text, version);
     }
 }

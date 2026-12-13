@@ -2,6 +2,8 @@ import SwiftUI
 
 struct DictationHistoryView: View {
     let history: DictationHistory
+    let saveCorrection: (String, String) throws -> Void
+    @State private var teaching: ReplacementDraft?
     @State private var showingSettings = false
     @State private var confirmingClear = false
     @State private var feedback: PageFeedback?
@@ -28,6 +30,12 @@ struct DictationHistoryView: View {
             }
         }
         .onAppear { history.refresh() }
+        .sheet(item: $teaching) { draft in
+            ReplacementEditor(draft: draft) { from, to in
+                try saveCorrection(from, to)
+                feedback = .success("Replacement saved to Dictionary.")
+            }
+        }
     }
 
     private var header: some View {
@@ -90,6 +98,13 @@ struct DictationHistoryView: View {
                 feedback = .success("Dictation copied.")
             }
             .accessibilityLabel("Copy dictation from \(time)")
+            Menu {
+                Button("Teach Dictionary…") { teaching = .init(transcript: entry.text) }
+                    .accessibilityIdentifier("history.teachDictionary")
+            } label: { Image(systemName: "ellipsis.circle") }
+                .menuIndicator(.hidden)
+                .accessibilityLabel("More actions for dictation from \(time)")
+                .accessibilityIdentifier("history.rowActions")
             Button(role: .destructive) {
                 history.delete(entry.id)
                 feedback = history.message == nil ? .success("Dictation deleted.") : nil

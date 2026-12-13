@@ -19,14 +19,14 @@ struct EnginePicker: View {
             if let selection, !available.contains(selection) {
                 LabeledContent(title) {
                     if available.isEmpty && noneLabel == nil {
-                        Text("No ready engines").foregroundStyle(.secondary)
+                        Text("No options ready").foregroundStyle(.secondary)
                     } else {
-                        Menu("Choose Engine…") {
+                        Menu("Choose…") {
                             if let noneLabel { Button(noneLabel) { self.selection = nil } }
                             ForEach(available, id: \.self) { choice in
                                 Button(controller.choiceName(choice)) { self.selection = choice }
                             }
-                        }.accessibilityLabel("\(title): Choose Engine")
+                        }.accessibilityLabel("\(title): Choose an option")
                     }
                 }
                 Text(retainedMessage(selection)).font(.caption).foregroundStyle(.secondary)
@@ -44,9 +44,9 @@ struct EnginePicker: View {
     private func retainedMessage(_ choice: ModelChoice) -> String {
         let name = controller.choiceName(choice)
         let connection = controller.engine(for: choice)
-        if connection?.needsDeepgramKey == true { return "Saved engine: \(name)" }
+        if connection?.needsDeepgramKey == true { return "Saved choice: \(name)" }
         guard let check = availability.check(for: choice, connection: connection) else {
-            return "Saved engine: \(name)"
+            return "Saved choice: \(name)"
         }
         let status = readiness.status(check)
         if status == .checking { return "Checking \(name)…" }

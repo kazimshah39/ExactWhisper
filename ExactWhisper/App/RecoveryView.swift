@@ -195,7 +195,7 @@ struct RecoveryView: View {
             }
             if controller.recoveryRetryOverrides[take.id] != nil {
                 if !ready.isEmpty { Divider() }
-                Button("Use Default Engine") {
+                Button("Use Default") {
                     retryIssue = nil
                     controller.setRetryOverride(nil, for: take)
                 }
@@ -205,8 +205,8 @@ struct RecoveryView: View {
         }
         .menuStyle(.borderlessButton)
         .disabled(ready.isEmpty && controller.recoveryRetryOverrides[take.id] == nil)
-        .help("Retry engine: \(name)")
-        .accessibilityLabel("Retry engine: \(name)")
+        .help("Retry with: \(name)")
+        .accessibilityLabel("Retry with: \(name)")
         .accessibilityIdentifier("recovery.rowEngine.\(take.id.uuidString)")
     }
 
@@ -244,7 +244,7 @@ struct RecoveryView: View {
                 pendingUpload = PendingUpload(request: request, permission: approval)
             } else {
                 retryIssue = RetryIssue(request: request, status: .unavailable(
-                    language: nil, reason: "The engine changed. Review your choice and retry again."))
+                    language: nil, reason: "The audio destination changed. Review your choice before retrying."))
             }
         } else if controller.canRetryDirectly(take, using: choice) {
             controller.retry(take, using: choice, language: language)
@@ -292,10 +292,10 @@ private struct RecoverySettings: View {
                         if let value = pendingRetention { applyRetention(value) }
                     }
                 } message: { Text("Recordings older than the new limit will be removed from this Mac.") }
-                EnginePicker(title: "Default retry engine", controller: controller, readiness: readiness,
-                             selection: binding(\.retryEngine), noneLabel: "Original engine", availability: .anyReadyLanguage)
+                EnginePicker(title: "Default for retries", controller: controller, readiness: readiness,
+                             selection: binding(\.retryEngine), noneLabel: "Use original selection", availability: .anyReadyLanguage)
                     .accessibilityIdentifier("recovery.defaultEngine")
-                Text("Apple Speech is listed when at least one language is ready. Retry checks the recording’s language. Choosing an online engine does not approve uploads.")
+                Text("Apple Speech is listed when at least one language is ready. Retry checks the recording’s language. Choosing an online option does not approve uploads.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

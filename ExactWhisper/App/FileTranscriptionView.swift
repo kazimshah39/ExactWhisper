@@ -39,7 +39,7 @@ struct FileTranscriptionView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     source
                     VStack(alignment: .leading, spacing: 10) {
-                        EnginePicker(title: "Engine", controller: controller, readiness: readiness,
+                        EnginePicker(title: "Transcribe with", controller: controller, readiness: readiness,
                                      selection: Binding(get: { job.engine }, set: { if let engine = $0 { job.engine = engine } }),
                                      availability: .language(job.language))
                             .accessibilityIdentifier("file.engine")

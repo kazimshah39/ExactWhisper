@@ -1,10 +1,9 @@
-import AppKit
 import SwiftUI
 
 struct PluginArtwork: View {
     let official: OfficialPlugin?
     let network: Bool
-    var size: CGFloat = 46
+    var size: CGFloat = 32
     var experimentalCodex = false
     var builtInSpeech = false
 
@@ -20,43 +19,52 @@ struct PluginArtwork: View {
         }
     }
 
-    private static let cohereMark = NSImage(named: "CoherePluginMark")
-    private static let codexMark = NSImage(named: "CodexDictationMark")
-
-    private var symbol: String {
-        if builtInSpeech { return "waveform" }
-        if experimentalCodex { return "terminal" }
-        return switch official {
-        case .cohere: "waveform"
-        case .parakeet: "bird"
-        case .compatible: "network"
-        case .deepgram: "waveform"
-        case nil: network ? "network" : "puzzlepiece.extension"
-        }
-    }
-
     var body: some View {
         Group {
-            if experimentalCodex, let mark = Self.codexMark {
-                Image(nsImage: mark).renderingMode(.original).resizable().scaledToFit()
-                    .frame(width: size, height: size)
-            } else if official == .cohere, let mark = Self.cohereMark {
-                Image(nsImage: mark).renderingMode(.original).resizable().scaledToFit()
-                    .frame(width: size * 0.57, height: size * 0.57)
-                    .frame(width: size, height: size)
-                    .background(Color(red: 0.94, green: 0.98, blue: 0.98), in: tile)
+            if builtInSpeech {
+                monochromeMark(.appleSpeechMark)
+            } else if experimentalCodex {
+                brandMark(.codexDictationMark)
             } else {
-                Image(systemName: symbol)
-                    .font(.system(size: size * 0.49, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .frame(width: size, height: size)
-                    .background(tint.opacity(0.14), in: tile)
+                switch official {
+                case .cohere:
+                    brandMark(.coherePluginMark, scale: 0.62)
+                        .background(Color(red: 0.94, green: 0.98, blue: 0.98))
+                case .compatible:
+                    monochromeMark(.openAICompatibleMark)
+                case .deepgram:
+                    brandMark(.deepgramPluginMark)
+                case .parakeet:
+                    symbolTile("bird")
+                case nil:
+                    symbolTile(network ? "network" : "puzzlepiece.extension")
+                }
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.27))
         .accessibilityHidden(true)
     }
 
-    private var tile: RoundedRectangle { RoundedRectangle(cornerRadius: size * 0.27) }
+    private func brandMark(_ resource: ImageResource, scale: CGFloat = 1) -> some View {
+        Image(resource).renderingMode(.original).resizable().scaledToFit()
+            .frame(width: size * scale, height: size * scale)
+            .frame(width: size, height: size)
+    }
+
+    private func monochromeMark(_ resource: ImageResource) -> some View {
+        Image(resource).resizable().scaledToFit()
+            .foregroundStyle(.primary)
+            .frame(width: size, height: size)
+            .background(.fill.tertiary)
+    }
+
+    private func symbolTile(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: size * 0.49, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: size, height: size)
+            .background(tint.opacity(0.14))
+    }
 }
 
 private struct PluginBadges: View {
@@ -77,53 +85,52 @@ private struct PluginBadges: View {
     }
 }
 
-struct PluginStoreCard: View {
+struct PluginStoreRow: View {
     let name: String
-    let byline: String
-    let summary: String?
     let artwork: PluginArtwork
-    let badges: [String]
-    let footer: String
-    let status: ModelStatus?
-    var modelCount: (ready: Int, total: Int)? = nil
+    let metadata: String
+    var summary: String?
+    var activity: String?
+    var status: ModelStatus?
+    var modelCount: (ready: Int, total: Int)?
     let action: () -> Void
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    artwork
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(name).font(.headline).lineLimit(1).minimumScaleFactor(0.85)
-                        Text(byline).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            HStack(spacing: 10) {
+                artwork
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).font(.headline)
+                    Text(metadata).font(.caption).foregroundStyle(.secondary)
+                    if let summary {
+                        Text(summary).font(.callout).foregroundStyle(.secondary)
+                    }
+                    if let status {
+                        modelSummary(status.storeSummary, symbol: status.storeSymbol)
+                    } else if let count = modelCount {
+                        modelSummary("\(count.ready) of \(count.total) models ready",
+                                     symbol: count.ready == count.total ? "checkmark.circle" : "arrow.down.circle")
                     }
                 }
-                PluginBadges(labels: badges)
-                if let summary {
-                    Text(summary).font(.callout).foregroundStyle(.secondary).lineLimit(3, reservesSpace: true)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let activity {
+                    Text(activity).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                HStack {
-                    Text(footer).font(.caption.weight(.semibold))
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                }
-                if let status {
-                    modelSummary(status.storeSummary, symbol: status.storeSymbol)
-                } else if let count = modelCount {
-                    modelSummary("\(count.ready) of \(count.total) models ready",
-                                 symbol: count.ready == count.total ? "checkmark.circle" : "arrow.down.circle")
-                }
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.background, in: RoundedRectangle(cornerRadius: 14))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.background, in: RoundedRectangle(cornerRadius: 9))
             .overlay {
-                RoundedRectangle(cornerRadius: 14)
+                RoundedRectangle(cornerRadius: 9)
                     .strokeBorder(hovering ? artwork.tint : Color.secondary.opacity(contrast == .increased ? 0.6 : 0.24))
             }
-            .contentShape(RoundedRectangle(cornerRadius: 14))
+            .contentShape(RoundedRectangle(cornerRadius: 9))
             .accessibilityElement(children: .combine)
         }
         .buttonStyle(.plain)

@@ -80,8 +80,10 @@ def main():
                     f'{name}: public installation did not complete', timeout=75)
                 engine.see('plugins.detail.title', f"Catalog · {entry['version']}")
                 press('plugins.detail.back')
-                engine.see('catalog.search', detail)
                 installed_details[identifier] = 'plugins.detail.' + installed['id'].upper()
+                engine.see('Installed Plugins', installed_details[identifier])
+                qa.tool('click', qa.ID, 'plugins.tab.discover')
+                assert detail not in engine.see('catalog.search')
                 assert installed['catalogSHA256'] == entry['sha256'] and installed['catalogVersion'] == entry['version']
                 subprocess.run(['codesign', '--verify', '--strict', '--check-notarization', '-R=notarized', installed['manifest']['executable']], check=True)
                 assert not (models / identifier).exists() and not requests

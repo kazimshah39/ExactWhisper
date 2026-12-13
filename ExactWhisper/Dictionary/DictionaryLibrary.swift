@@ -1,8 +1,19 @@
 import Foundation
 
 struct DictionaryCorrection: Codable, Equatable, Sendable {
+    enum Source: String, Codable, Sendable { case autoLearned }
+
     let from: String
     let to: String
+    let source: Source?
+
+    init(from: String, to: String, source: Source? = nil) {
+        self.from = from
+        self.to = to
+        self.source = source
+    }
+
+    var isAutoLearned: Bool { source == .autoLearned }
 }
 
 struct DictionaryLibrary: Codable, Equatable, Sendable {
@@ -34,9 +45,11 @@ struct DictionaryLibrary: Codable, Equatable, Sendable {
     }
 
     @discardableResult
-    mutating func saveCorrection(from: String, to: String, editing previous: DictionaryCorrection? = nil) throws -> DictionaryCorrection {
+    mutating func saveCorrection(from: String, to: String, editing previous: DictionaryCorrection? = nil,
+                                 source: DictionaryCorrection.Source? = nil) throws -> DictionaryCorrection {
         let keepsExistingIdentity = previous.map { $0.from == $0.to } ?? false
-        let correction = try DictionaryValidation.correction(.init(from: from, to: to), allowIdentity: keepsExistingIdentity)
+        let correction = try DictionaryValidation.correction(
+            .init(from: from, to: to, source: previous?.source ?? source), allowIdentity: keepsExistingIdentity)
         let key = DictionaryPhrase(correction.from)
         var candidate = corrections
         if let previous {

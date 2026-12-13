@@ -80,7 +80,7 @@ def catalog_for(source, binary):
     require(0 < len(binary) <= 16 * 1024 * 1024, 'Invalid signed plugin size')
     entry = {k: v for k, v in source.items() if k != 'sourceDirectory'}
     entry.update(version=VERSION, bytes=len(binary), sha256=hashlib.sha256(binary).hexdigest())
-    return (json.dumps({'schemaVersion': 1, 'plugins': [], 'hostPlugins': [entry]}, indent=2) + '\n').encode()
+    return (json.dumps({'schemaVersion': 1, 'plugins': [entry]}, indent=2) + '\n').encode()
 
 
 class Fixture:
@@ -536,7 +536,7 @@ class Smoke:
         engine = f'recovery.rowEngine.{take_id}'
         self.see('recovery.entries', retry, NOVA3, artifact='10-recovery')
         self.choose(engine, NOVA2)
-        self.see(f'Retry engine: {NOVA2} | {engine}')
+        self.see(f'Retry with: {NOVA2} | {engine}')
         wait_for(lambda: self.ax('enabled', retry, check=False) == 'true', 'Nova-2 recovery route did not become ready')
         self.press(retry)
         self.see('Send This Recording?', 'recovery.transcribe', DESTINATION, artifact='11-recovery-approval')

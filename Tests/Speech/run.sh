@@ -40,7 +40,7 @@ case "${1:-}" in
         xcrun swiftc -O -swift-version 6 -warnings-as-errors -o "$work/file-speech-checks" \
             "$repo/ExactWhisper/Core/Contracts.swift" \
             "$repo"/ExactWhisper/Dictionary/{DictionaryDocument,DictionaryLibrary,DictionaryPhrase,DictionaryReplacement,FluidDictionary}.swift \
-            "$repo"/ExactWhisper/Plugins/{OfficialPlugin,DeepgramSpeech,ExperimentalCodexPlugin,PluginManifest,CompatibleAPI,SpeechRouteSupport,PluginSpeech}.swift \
+            "$repo"/ExactWhisper/Plugins/{OfficialPlugin,DeepgramSpeech,ExperimentalCodexPlugin,CodexSignIn,PluginCatalog,PluginManifest,CompatibleAPI,SpeechRouteSupport,PluginSpeech}.swift \
             "$repo"/ExactWhisper/Speech/*.swift "$repo/Tests/Speech/FileSpeechChecks.swift"
         /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' "$work/file-speech-checks" "$@" ;;
     fixtures) fixtures ;;

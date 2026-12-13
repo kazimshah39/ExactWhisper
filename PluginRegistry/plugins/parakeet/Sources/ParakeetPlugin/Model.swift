@@ -63,25 +63,37 @@ extension ParakeetPlugin {
             }
         }
 
-        func transcribe(_ samples: [Float], from directory: URL, language: Hint) async throws -> String {
-            if self == .nemotron {
-                return try await transcribeNemotron(samples, from: directory, locale: language.locale)
+        enum Prepared {
+            case tdt(AsrManager, Language?)
+            case nemotron(StreamingNemotronMultilingualAsrManager)
+
+            func transcribe(_ samples: [Float]) async throws -> String {
+                switch self {
+                case .tdt(let asr, let language):
+                    var samples = samples
+                    let minimum = ASRConstants.minimumRequiredSamples(forSampleRate: modelSampleRate)
+                    if samples.count < minimum {
+                        samples.append(contentsOf: repeatElement(0, count: minimum - samples.count))
+                    }
+                    var state = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
+                    return try await asr.transcribe(samples, decoderState: &state, language: language).text
+                case .nemotron(let asr):
+                    return try await Model.transcribeNemotron(samples, asr: asr)
+                }
             }
-            let models: AsrModels
+        }
+
+        func prepare(from directory: URL, language: Hint) async throws -> Prepared {
+            if self == .nemotron {
+                return .nemotron(try await loadNemotron(from: directory, locale: language.locale))
+            }
             do {
                 // Only local, compiled models. Never repair or download from this process.
-                models = try loadTDT(from: directory)
+                let models = try loadTDT(from: directory)
+                return .tdt(AsrManager(config: .default, models: models), language.script)
             } catch {
                 throw Failure.modelUnavailable
             }
-            var samples = samples
-            let minimum = ASRConstants.minimumRequiredSamples(forSampleRate: modelSampleRate)
-            if samples.count < minimum {
-                samples.append(contentsOf: repeatElement(0, count: minimum - samples.count))
-            }
-            let asr = AsrManager(config: .default, models: models)
-            var state = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
-            return try await asr.transcribe(samples, decoderState: &state, language: language.script).text
         }
 
         private func loadTDT(from directory: URL) throws -> AsrModels {
@@ -123,7 +135,7 @@ extension ParakeetPlugin {
             }
         }
 
-        private func transcribeNemotron(_ samples: [Float], from directory: URL, locale: String?) async throws -> String {
+        private func loadNemotron(from directory: URL, locale: String?) async throws -> StreamingNemotronMultilingualAsrManager {
             let asr = StreamingNemotronMultilingualAsrManager()
             do {
                 let names = ModelNames.NemotronMultilingualStreaming.self
@@ -141,6 +153,10 @@ extension ParakeetPlugin {
                 throw Failure.modelUnavailable
             }
             await asr.setLanguage(locale)
+            return asr
+        }
+
+        private static func transcribeNemotron(_ samples: [Float], asr: StreamingNemotronMultilingualAsrManager) async throws -> String {
             // Leave space for speech right at either edge of a completed recording. Process in
             // bounded blocks rather than sending the entire take to the streaming manager at once.
             let silence = [Float](repeating: 0, count: modelSampleRate)

@@ -32,6 +32,22 @@ case ${1:-checks} in
             -configuration Debug -destination 'platform=macOS,arch=arm64' \
             -derivedDataPath build/Headless -jobs 2 \
             CONFIGURATION_BUILD_DIR="$products" CODE_SIGNING_ALLOWED=NO build
+        bash "$0" artwork "$products/ExactWhisper.app"
         ;;
-    *) echo 'Usage: scripts/check-macos.sh [checks|build]' >&2; exit 2 ;;
+    artwork)
+        app=${2:?Usage: scripts/check-macos.sh artwork PATH_TO_APP}
+        xcrun assetutil --info "$app/Contents/Resources/Assets.car" | /usr/bin/python3 -c '
+import json
+import sys
+
+expected = {
+    "AppleSpeechMark", "CodexDictationMark", "CoherePluginMark",
+    "DeepgramPluginMark", "OpenAICompatibleMark",
+}
+vectors = {row.get("Name") for row in json.load(sys.stdin) if row.get("AssetType") == "Vector"}
+if missing := sorted(expected - vectors):
+    sys.exit("Missing plugin artwork in app: " + ", ".join(missing))
+print("Verified all five bundled plugin marks.")'
+        ;;
+    *) echo 'Usage: scripts/check-macos.sh [checks|build|artwork PATH_TO_APP]' >&2; exit 2 ;;
 esac

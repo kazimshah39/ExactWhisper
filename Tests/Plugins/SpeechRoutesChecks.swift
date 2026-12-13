@@ -173,6 +173,79 @@ struct SpeechRoutesChecks {
         do { _ = try await canceled.value; throw Failure("expected plugin cancellation") }
         catch is CancellationError {}
         try assertReaped(ready)
+        try FileManager.default.removeItem(at: ready)
+
+        try require(!OfficialPlugin.parakeet.preparesLiveTake(version: "1.1.0") &&
+                    OfficialPlugin.parakeet.preparesLiveTake(version: "1.2.0") &&
+                    !OfficialPlugin.cohere.preparesLiveTake(version: "1.2.1") &&
+                    OfficialPlugin.cohere.preparesLiveTake(version: "1.3.0") &&
+                    !OfficialPlugin.compatible.preparesLiveTake(version: "9.0.0"), "catalog release gates for the private take mode")
+        let prepared = try script("""
+            import json, os, sys
+            assert sys.argv[1:] == ['--prepare-take']
+            setup = json.loads(sys.stdin.readline())
+            assert setup == {'version': 2, 'model': 'offline-test', 'language': 'fr', 'modelPath': \(String(reflecting: ready.path))}
+            with open(setup['modelPath'] + '.tmp', 'w') as marker:
+                marker.write(str(os.getpid()))
+            os.rename(setup['modelPath'] + '.tmp', setup['modelPath'])
+            print('{"version":2,"ready":true}', flush=True)
+            audio = json.loads(sys.stdin.readline())
+            assert set(audio) == {'version', 'audioPath'} and audio['version'] == 2
+            assert audio['audioPath'].endswith('/known take.wav') and not sys.stdin.read()
+            print(json.dumps({'version': 2, 'text': str(os.getpid())}))
+            """)
+        let makeTake: (String, Duration) -> PluginSpeech.LocalTake = { executable, timeout in
+            PluginSpeech.LocalTake(timeout: timeout) {
+                .init(executable: URL(filePath: executable), model: "offline-test", language: "fr", modelPath: ready)
+            }
+        }
+        let waiting = makeTake(prepared.executable, .seconds(1))
+        try await until { FileManager.default.fileExists(atPath: ready.path) }
+        // Time spent recording after readiness must not use the transcription deadline.
+        try await Task.sleep(for: .milliseconds(1_050))
+        let pid = try String(contentsOf: ready, encoding: .utf8)
+        try require(try await waiting.transcribe(audio) == pid, "ready before audio, same worker for prepare and transcription")
+        try assertReaped(ready)
+        try FileManager.default.removeItem(at: ready)
+
+        let discard = makeTake(prepared.executable, .seconds(3))
+        try await until { FileManager.default.fileExists(atPath: ready.path) }
+        await discard.cancelAndWait()
+        try assertReaped(ready)
+        try FileManager.default.removeItem(at: ready)
+
+        let loading = makeTake(stalls.executable, .seconds(10))
+        try await until { FileManager.default.fileExists(atPath: ready.path) }
+        let stopped = Task { try await loading.transcribe(audio) }
+        stopped.cancel()
+        do { _ = try await stopped.value; throw Failure("expected canceled preload") }
+        catch is CancellationError {}
+        await loading.cancelAndWait()
+        try assertReaped(ready)
+        try FileManager.default.removeItem(at: ready)
+        let timedOut = makeTake(stalls.executable, .seconds(1))
+        try await expect(.timedOut) { _ = try await timedOut.transcribe(audio) }
+        try assertReaped(ready)
+
+        let brokenModel = try script("""
+            import sys
+            sys.stdin.readline()
+            print('{"version":2,"error":"model_unavailable"}')
+            """)
+        let failed = makeTake(brokenModel.executable, .seconds(3))
+        try await expect(.pluginFailed) { _ = try await failed.transcribe(audio) }
+        let badAcknowledgment = try script("""
+            import sys
+            sys.stdin.readline()
+            print('{"version":2,"ready":true,"text":"not a ready frame"}', flush=True)
+            assert not sys.stdin.read()
+            """)
+        let invalid = makeTake(badAcknowledgment.executable, .seconds(3))
+        try await expect(.invalidPluginResponse) { _ = try await invalid.transcribe(audio) }
+        let instantStop = makeTake(prepared.executable, .seconds(3))
+        let instantPID = try await instantStop.transcribe(audio)
+        try require(instantPID == String(contentsOf: ready, encoding: .utf8), "audio queued before readiness")
+        try assertReaped(ready)
     }
 
     private static func api(fixture: String, audio: URL) async throws {

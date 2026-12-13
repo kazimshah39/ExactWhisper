@@ -11,6 +11,11 @@ struct DictionaryPhrase: Hashable {
             if case .word = self { return true }
             return false
         }
+
+        var normalizedLength: Int {
+            if case .word(let word) = self { return word.count }
+            return 1
+        }
     }
 
     private struct Span {
@@ -26,7 +31,12 @@ struct DictionaryPhrase: Hashable {
     /// Run each rule at most once: never loop a chain or match a rule's own output.
     static func replace(in text: String, corrections: [DictionaryCorrection]) -> String {
         guard !text.isEmpty, !corrections.isEmpty else { return text }
-        let ordered = corrections.map { (rule: $0, length: $0.from.count) }.sorted { lhs, rhs in
+        // Measure the same text that we match: a run of horizontal spaces counts as one.
+        // Otherwise padding a short trigger can make it beat a longer matching phrase.
+        let ordered = corrections.map { rule in
+            let trigger = DictionaryPhrase(rule.from).tokens
+            return (rule: rule, trigger: trigger, length: trigger.reduce(0) { $0 + $1.normalizedLength })
+        }.sorted { lhs, rhs in
             if lhs.length != rhs.length { return lhs.length > rhs.length }
             return lhs.rule.from.utf8.lexicographicallyPrecedes(rhs.rule.from.utf8)
         }
@@ -38,7 +48,7 @@ struct DictionaryPhrase: Hashable {
         let byteLimit = text.utf8.count + 1_048_576
         for entry in ordered {
             let rule = entry.rule
-            let trigger = DictionaryPhrase(rule.from).tokens
+            let trigger = entry.trigger
             guard !trigger.isEmpty, trigger.count <= source.count, trigger.allSatisfy(tokens.contains) else { continue }
             let replacement = DictionaryPhrase(rule.to).tokens
             let embedded: [Int] = replacement.count > trigger.count
