@@ -1,12 +1,22 @@
-# ExactWhisper
+<!-- The banner uses the official icon from the desktop app. -->
+<p align="center">
+  <img src="docs/assets/readme-banner.webp" width="720" alt="A sound wave turns into text through the ExactWhisper app icon.">
+</p>
 
-A lightweight, shortcut-first macOS dictation app for Apple Silicon. Switch from on-device dictation to an engine you’ve configured by pressing a different shortcut.
+<h1 align="center">ExactWhisper</h1>
 
-**Requires an Apple Silicon Mac with macOS 26 or later.**
+<p align="center">
+  <strong>Shortcut-first dictation for Mac.</strong><br>
+  Dictate on-device with Apple Speech, or switch engines with a different shortcut.
+</p>
+
+<p align="center">
+  <strong><a href="https://github.com/kazimshah39/ExactWhisper/releases/download/v0.2.2/ExactWhisper-0.2.2-arm64.dmg">Download for Mac</a></strong> ·
+  <a href="https://github.com/kazimshah39/ExactWhisper/releases/tag/v0.2.2">Release notes</a><br>
+  Requires an Apple Silicon Mac with macOS 26 or later.
+</p>
 
 ## Install ExactWhisper
-
-**[Download for Mac](https://github.com/kazimshah39/ExactWhisper/releases/download/v0.2.2/ExactWhisper-0.2.2-arm64.dmg)** · [Release notes](https://github.com/kazimshah39/ExactWhisper/releases/tag/v0.2.2)
 
 Open the downloaded `.dmg`, drag **ExactWhisper** into **Applications**, then open it from there. The app is signed with Developer ID and notarized by Apple. No Xcode or Homebrew is needed.
 
