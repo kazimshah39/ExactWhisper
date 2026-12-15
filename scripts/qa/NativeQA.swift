@@ -1,8 +1,9 @@
 import AppKit
 import ApplicationServices
+import CoreServices
 import Foundation
 
-// Small AX/keyboard driver for the disposable on-Mac QA build. Text is never copied.
+// Small AX/keyboard driver for isolated desktop QA. Secrets never go through the clipboard.
 @MainActor
 func run() throws {
     let args = Array(CommandLine.arguments.dropFirst())
@@ -11,6 +12,33 @@ func run() throws {
     guard ["policy", "windows", "dump", "trusted"].contains(cmd) ||
             ProcessInfo.processInfo.environment["EXACTWHISPER_DESKTOP_QA"] == "1" else {
         throw Failure("Desktop QA is off. See docs/macos-testing.md.")
+    }
+    let releasePID = ProcessInfo.processInfo.environment["EXACTWHISPER_RELEASE_QA_PID"]
+    if cmd.hasPrefix("release") || releasePID != nil { try requireReleaseGuest() }
+    if cmd == "releaseQuarantine" {
+        guard args.count == 3, let source = URL(string: args[2]), source.scheme == "https",
+              source.host == "github.com", source.user == nil, source.password == nil else {
+            throw Failure("Usage: releaseQuarantine FILE PUBLIC_GITHUB_URL")
+        }
+        var file = URL(fileURLWithPath: args[1])
+        var values = URLResourceValues()
+        values.quarantineProperties = [
+            kLSQuarantineAgentNameKey as String: "curl",
+            kLSQuarantineTypeKey as String: kLSQuarantineTypeWebDownload,
+            kLSQuarantineOriginURLKey as String: source,
+            kLSQuarantineDataURLKey as String: source,
+        ]
+        try file.setResourceValues(values)
+        return
+    }
+    if cmd == "releaseProcess" {
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: releaseBundle)
+        guard apps.count <= 1 else { throw Failure("Multiple release app processes") }
+        if let app = apps.first {
+            guard let path = executablePath(app.processIdentifier) else { throw Failure("Release executable path unavailable") }
+            print("\(app.processIdentifier)\n\(path)")
+        }
+        return
     }
     if cmd == "trusted" { print(AXIsProcessTrusted()); return }
     if cmd == "front" { print(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "(none)"); return }
@@ -142,8 +170,42 @@ func run() throws {
     }
     let bundle = args[1]
     guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first else { throw Failure("Not running: \(bundle)") }
+    if cmd.hasPrefix("release") || releasePID != nil {
+        guard bundle == releaseBundle, let releasePID, Int32(releasePID) == app.processIdentifier,
+              let path = executablePath(app.processIdentifier),
+              path == ProcessInfo.processInfo.environment["EXACTWHISPER_RELEASE_QA_EXECUTABLE"] else {
+            throw Failure("Not the harness-verified release process")
+        }
+    }
     let root = AXUIElementCreateApplication(app.processIdentifier)
     switch cmd {
+    case "releaseQuit":
+        guard app.terminate() else { throw Failure("Release app could not be asked to quit") }
+    case "releaseKey":
+        guard args.count == 4, let key = UInt16(args[2]), [5, 36].contains(key),
+              let flags = UInt64(args[3]), flags == (key == 5 ? 1179648 : 0),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
+            throw Failure("Only a frontmost release app can receive the file-picker keys")
+        }
+        let modifiers = CGEventFlags(rawValue: flags)
+        post(key, down: true, flags: modifiers)
+        usleep(100_000)
+        post(key, down: false, flags: modifiers)
+        usleep(80_000)
+    case "releaseSetKey":
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+              let field = element(root, kAXFocusedUIElementAttribute),
+              string(field, kAXIdentifierAttribute) == "deepgram.key",
+              string(field, kAXSubroleAttribute) == kAXSecureTextFieldSubrole else {
+            throw Failure("The release app’s Deepgram secure field must be focused")
+        }
+        // The caller bounds the input; read until EOF to handle a short pipe read.
+        let bytes = FileHandle.standardInput.readDataToEndOfFile()
+        guard (1...4096).contains(bytes.count), bytes.allSatisfy({ (33...126).contains($0) }),
+              let key = String(data: bytes, encoding: .ascii) else { throw Failure("Invalid key input") }
+        guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, key as CFString) == .success else {
+            throw Failure("Could not set the secure field")
+        }
     case "policy": print("\(app.processIdentifier) \(app.activationPolicy.rawValue)")
     case "activate":
         guard app.activate() else { throw Failure("Could not activate \(bundle)") }
@@ -167,7 +229,8 @@ func run() throws {
         guard let w = elements(root, kAXWindowsAttribute).first(where: { string($0, kAXTitleAttribute)?.contains(args.count > 2 ? args[2] : "Settings") == true }),
               let button = element(w, kAXCloseButtonAttribute) else { throw Failure("No close button") }
         try press(button)
-    case "dump": dumpTree(root, depth: 0, maxDepth: args.count >= 3 ? Int(args[2]) ?? 12 : 12)
+    case "dump": dumpTree(root, depth: 0, maxDepth: args.count >= 3 ? Int(args[2]) ?? 12 : 12,
+                          redactSecure: releasePID != nil)
     case "value":
         guard let focused = element(root, kAXFocusedUIElementAttribute), let value = string(focused, kAXValueAttribute) else { throw Failure("Focused field has no text value") }
         print(value)
@@ -245,6 +308,27 @@ func run() throws {
     event?.post(tap: .cghidEventTap)
 }
 
+private let releaseBundle = "com.kazim.exactwhisper"
+
+private func executablePath(_ pid: pid_t) -> String? {
+    var buffer = [UInt8](repeating: 0, count: 4096) // PROC_PIDPATHINFO_MAXSIZE
+    let count = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+    return count > 0 ? String(bytes: buffer.prefix { $0 != 0 }, encoding: .utf8) : nil
+}
+
+private func requireReleaseGuest() throws {
+    var vm: Int32 = 0
+    var size = MemoryLayout.size(ofValue: vm)
+    let virtualized = sysctlbyname("kern.hv_vmm_present", &vm, &size, nil, 0) == 0 && vm == 1
+    let uid = getuid()
+    var console = stat()
+    guard ProcessInfo.processInfo.environment["EXACTWHISPER_PUBLIC_DMG_QA"] == "1",
+          virtualized, uid != 0, stat("/dev/console", &console) == 0, console.st_uid == uid,
+          NSUserName() == "atartqa" else {
+        throw Failure("Release QA requires the logged-in atartqa macOS guest")
+    }
+}
+
 struct Failure: LocalizedError { let message: String; init(_ message: String) { self.message = message }; var errorDescription: String? { message } }
 
 func value(_ item: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -254,15 +338,22 @@ func value(_ item: AXUIElement, _ name: String) -> CFTypeRef? {
 func elements(_ item: AXUIElement, _ name: String) -> [AXUIElement] { value(item, name) as? [AXUIElement] ?? [] }
 func element(_ item: AXUIElement, _ name: String) -> AXUIElement? {
     guard let item = value(item, name), CFGetTypeID(item) == AXUIElementGetTypeID() else { return nil }
-    return unsafeBitCast(item, to: AXUIElement.self)
+    return unsafeDowncast(item, to: AXUIElement.self)
 }
 func string(_ item: AXUIElement, _ name: String) -> String? { value(item, name) as? String }
 func description(_ item: AXUIElement) -> [String] {
     [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXIdentifierAttribute, kAXValueAttribute].compactMap { string(item, $0) }
 }
-func dumpTree(_ item: AXUIElement, depth: Int, maxDepth: Int) {
-    print(String(repeating: "  ", count: depth) + description(item).joined(separator: " | "))
-    if depth < maxDepth { for child in elements(item, kAXChildrenAttribute) { dumpTree(child, depth: depth + 1, maxDepth: maxDepth) } }
+func dumpTree(_ item: AXUIElement, depth: Int, maxDepth: Int, redactSecure: Bool = false) {
+    let fields = redactSecure && string(item, kAXSubroleAttribute) == kAXSecureTextFieldSubrole
+        ? [kAXRoleAttribute, kAXIdentifierAttribute].compactMap { string(item, $0) }
+        : description(item)
+    print(String(repeating: "  ", count: depth) + fields.joined(separator: " | "))
+    if depth < maxDepth {
+        for child in elements(item, kAXChildrenAttribute) {
+            dumpTree(child, depth: depth + 1, maxDepth: maxDepth, redactSecure: redactSecure)
+        }
+    }
 }
 func find(_ item: AXUIElement, name: String, depth: Int = 0, actionable: Bool = false) -> AXUIElement? {
     let fields = description(item)
@@ -295,8 +386,8 @@ func geometry(_ item: AXUIElement) throws -> (CGPoint, CGSize) {
           let size = value(item, kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID() else { throw Failure("Item is offscreen") }
     var origin = CGPoint.zero
     var dimensions = CGSize.zero
-    guard AXValueGetValue(unsafeBitCast(position, to: AXValue.self), .cgPoint, &origin),
-          AXValueGetValue(unsafeBitCast(size, to: AXValue.self), .cgSize, &dimensions), dimensions.height > 0 else {
+    guard AXValueGetValue(unsafeDowncast(position, to: AXValue.self), .cgPoint, &origin),
+          AXValueGetValue(unsafeDowncast(size, to: AXValue.self), .cgSize, &dimensions), dimensions.height > 0 else {
         throw Failure("Item has no frame")
     }
     return (origin, dimensions)

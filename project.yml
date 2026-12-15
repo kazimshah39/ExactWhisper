@@ -59,8 +59,8 @@ targets:
         EXACTWHISPER_DISPLAY_NAME: ExactWhisper
         ARCHS: arm64
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "0.1.1"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "0.2.4"
+        CURRENT_PROJECT_VERSION: "64"
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"
     scheme:

@@ -156,9 +156,6 @@ final class InsertionTarget {
         var enabled: Bool?
         var editable: Bool?
         var exact = false
-        // Ghostty can expose a terminal as a text area or only an opaque container.
-        // Never attempt a direct write or allow control characters into that surface.
-        var terminal = app.bundleIdentifier == "com.mitchellh.ghostty"
         if let focus {
             AXUIElementSetMessagingTimeout(focus, 0.05)
             guard let focusRole = focus.optionalAttribute(kAXRoleAttribute, as: String.self),
@@ -178,8 +175,9 @@ final class InsertionTarget {
                 editable = editability
             }
             exact = owner != nil && reportedWindow != nil && focus.attribute(kAXFocusedAttribute) as? Bool == true
-            terminal = terminal || role == "AXTerminal"
         }
+        // A terminal can expose a writable text area or only an opaque container.
+        let terminal = isTerminal(bundleIdentifier: app.bundleIdentifier, role: role, subrole: subrole)
         var surface = Surface.unknown
         var visible = false
         var selectedTextWritable = false
@@ -243,6 +241,15 @@ final class InsertionTarget {
     }
 
     /// An incomplete ancestry is never enough evidence for a direct write.
+    static func isTerminal(bundleIdentifier: String?, role: String?, subrole: String? = nil) -> Bool {
+        role == "AXTerminal" || subrole == "AXTerminal" || bundleIdentifier.map(terminalBundleIDs.contains) == true
+    }
+
+    private static let terminalBundleIDs: Set<String> = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "com.github.wez.wezterm",
+        "org.alacritty", "net.kovidgoyal.kitty", "dev.warp.Warp-Stable", "dev.warp.Warp-Preview"
+    ]
+
     private static func fieldSurface(_ field: AXUIElement, role: String?, in app: NSRunningApplication) -> (Surface, AXUIElement?) {
         if role == "AXWebArea" { return (.web, field) }
         let deadline = ContinuousClock.now + .milliseconds(100)

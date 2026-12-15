@@ -24,7 +24,7 @@ struct PluginArtwork: View {
             if builtInSpeech {
                 monochromeMark(.appleSpeechMark)
             } else if experimentalCodex {
-                brandMark(.codexDictationMark)
+                symbolTile("network")
             } else {
                 switch official {
                 case .cohere:

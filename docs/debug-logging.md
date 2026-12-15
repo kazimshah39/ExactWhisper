@@ -1,6 +1,6 @@
 # Debug logging
 
-Open **Settings → General → Troubleshooting**:
+In a Debug build, open **Settings → General → Troubleshooting**. Public releases do not show these settings or write these logs, and do not remove files from earlier builds.
 
 - **Standard** (default): records what the app did and why it stopped, including system error codes and timings. Leave this on to catch problems that only happen sometimes.
 - **Include transcripts**: also records an excerpt (up to 4 KiB) of each new final dictation, file transcription, and Recovery retry. It does not read old History entries into the log.

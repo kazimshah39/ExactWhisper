@@ -13,7 +13,11 @@ final class AppDiagnostics: @unchecked Sendable {
         .appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.kazim.exactwhisper", isDirectory: true)
         .appendingPathComponent("Logs", isDirectory: true), mode: Bundle.main.bundleIdentifier == nil ? .off : savedMode)
     static var savedMode: Mode {
+        #if DEBUG
         UserDefaults.standard.string(forKey: preferenceKey).flatMap(Mode.init(rawValue:)) ?? .standard
+        #else
+        .off
+        #endif
     }
     @TaskLocal static var operation: UUID?
 
@@ -63,8 +67,10 @@ final class AppDiagnostics: @unchecked Sendable {
     var isEnabled: Bool { lock.withLock { mode != .off } }
 
     static func setMode(_ mode: Mode) {
+        #if DEBUG
         shared.setMode(mode)
         UserDefaults.standard.set(mode.rawValue, forKey: preferenceKey)
+        #endif
     }
 
     func setMode(_ value: Mode) {

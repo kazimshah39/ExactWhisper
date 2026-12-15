@@ -34,7 +34,7 @@ For updates, keep the same plugin UUID and increase the version. Discover offers
 
 ## Official plugins
 
-[Parakeet](plugins/parakeet/), [Cohere Transcribe (Local)](plugins/cohere-local/), [OpenAI Compatible](plugins/openai-compatible/), and [Deepgram](plugins/deepgram/) use the same maintainer process. Deepgram requires host support for its key setup before its first public release.
+[Parakeet](plugins/parakeet/), [Cohere Transcribe (Local)](plugins/cohere-local/), [OpenAI Compatible](plugins/openai-compatible/), and [Deepgram](plugins/deepgram/) use the same maintainer process. Deepgram requires ExactWhisper 0.2.2 or later. The publisher puts it in the catalog’s `hostPlugins` section so older apps keep their existing listings without offering an install they cannot configure.
 
 Official plugin titles identify the engine family, not a downloaded model. The signed host reserves their IDs and supplies consistent titles; authors cannot claim Official status by editing metadata. The local plugins use reviewed model-data lists included in the signed app, one per model ID. Installing a plugin does not fetch a model. The signed executable must support every model ID in its catalog entry. Changing the pinned files or introducing a new official model ID needs a new host build. Publish a catalog entry with additional model IDs only after the corresponding signed, notarized executable is available. Do not ship helper executables, downloaded runtimes, archives or extra libraries.
 

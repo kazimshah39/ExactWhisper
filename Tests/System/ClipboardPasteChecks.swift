@@ -80,6 +80,7 @@ struct ClipboardPasteChecks {
             return true
         }
         precondition(empty.posted && board.pasteboardItems?.isEmpty == true)
+        checkRestoreFailure(on: board)
 
         precondition(TextInsertion.isSingleLineTerminalText("ExactWhisper – Türkçe"))
         for unsafe in ["one\ntwo", "one\rtwo", "one\ttwo", "one\u{0085}two", "one\u{2028}two", "\u{001B}[200~"] {
@@ -87,6 +88,24 @@ struct ClipboardPasteChecks {
         }
         checkPasteShortcutGuard()
         print("Clipboard markers and restoration, Command–V protection, and terminal text checks passed.")
+    }
+
+    private static func checkRestoreFailure(on board: NSPasteboard) {
+        let stagedCount = board.clearContents()
+        precondition(board.setString("Temporary", forType: .string))
+        let restored = ClipboardPaste.restoreClipboard(on: board, stagedCount: stagedCount, wasEmpty: false) {
+            precondition(board.pasteboardItems?.isEmpty == true)
+            return false // Simulate an AppKit restore write failure after clearing the transcript.
+        }
+        precondition(!restored && board.pasteboardItems?.isEmpty == true)
+
+        let oldCount = board.clearContents()
+        board.clearContents()
+        precondition(board.setString("New copy", forType: .string))
+        let preserved = ClipboardPaste.restoreClipboard(on: board, stagedCount: oldCount, wasEmpty: false) {
+            preconditionFailure("Attempted to restore over a new copy")
+        }
+        precondition(preserved && board.string(forType: .string) == "New copy")
     }
 
     private static func checkStagedTranscript(_ text: String, on board: NSPasteboard) {

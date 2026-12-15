@@ -1,11 +1,16 @@
 # ExactWhisper design
 
+## App icon
+
+Keep the supplied Icon Composer composition in `ExactWhisper/Resources/AppIcon.icon`. `Assets/sound-waves.svg` was drawn from scratch for ExactWhisper as five rounded rectangles on a square canvas. Keep the five-bar waveform, charcoal background, and layer effects.
+
 ## Plugin artwork
 
 Use the same artwork in Discover, Installed, and the plugin detail header. Keep the plugin name beside the icon as the accessible label; the artwork is decorative. Bundle named plugin marks in `ExactWhisper/Resources/Brand.xcassets` and reference them by generated asset name. Don't rely on optional local artwork or download logos at runtime. Use system symbols for Parakeet and plugins without a dedicated mark.
 
 - Apple Speech and OpenAI Compatible use a monochrome logo beside three separate waveform bars. Use black in light mode and white in dark mode on a neutral tile. OpenAI Compatible uses the supplied OpenAI SVG for recognition; it is not an OpenAI-only connection. See [OpenAI’s brand guidelines](https://openai.com/brand/).
-- Cohere uses the color symbol from its [official press kit](https://cohere.com/newsroom). Codex Dictation uses the original monochrome Codex-and-waveform tile from [Codex Dictation for TypeWhisper v0.1.7](https://github.com/kazimshah39/codex-dictation-typewhisper/blob/db64620f4243e89dd2d203350a075a86562629f1/Resources/CodexDictationIcon.svg), unmodified and separately licensed under [GPL-3.0-only](PluginRegistry/plugins/codex-dictation/LICENSE). Deepgram uses its [official square lettermark](https://design.dx.deepgram.com/brand/foundations/logos) in light and dark variants.
+- Cohere uses the color symbol from its [official press kit](https://cohere.com/newsroom). Deepgram uses its [official square lettermark](https://design.dx.deepgram.com/brand/foundations/logos) in light and dark variants.
+- Codex Dictation uses the native `network` symbol. ExactWhisper does not bundle the TypeWhisper project’s Codex artwork.
 
 ### Adding a plugin icon
 

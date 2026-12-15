@@ -74,7 +74,7 @@ Correct the result with the personal dictionary on-device. Keep it on the page f
 
 ## Debug logging
 
-General → Troubleshooting controls one local debug log for the app. Default to Standard so intermittent problems leave evidence. Log outcomes, checks, timings, and operation IDs without audio or transcript text. Include transcripts is an explicit opt-in for excerpts of new final results. Off stops new entries and keeps existing files. Logs never upload and rotate within 10 MiB. See [debug logging](debug-logging.md).
+Debug builds have a local troubleshooting log. Public release builds do not write debug logs, even if a Debug build previously enabled them. See [debug logging](debug-logging.md).
 
 ## Quiet cancellation
 

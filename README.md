@@ -11,8 +11,10 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/kazimshah39/ExactWhisper/releases/download/v0.2.2/ExactWhisper-0.2.2-arm64.dmg">Download for Mac</a></strong> ·
-  <a href="https://github.com/kazimshah39/ExactWhisper/releases/tag/v0.2.2">Release notes</a><br>
+  <strong><a href="https://github.com/kazimshah39/ExactWhisper/releases/download/v0.2.3/ExactWhisper-0.2.3-arm64.dmg">Download for Mac</a></strong> ·
+  <a href="https://snipnfix.com/apps/exactwhisper">Website</a> ·
+  <a href="https://snipnfix.com/apps/exactwhisper/guides">User guides</a> ·
+  <a href="https://github.com/kazimshah39/ExactWhisper/releases/tag/v0.2.3">Release notes</a><br>
   Requires an Apple Silicon Mac with macOS 26 or later.
 </p>
 
@@ -42,7 +44,7 @@ Closing Settings hides the Dock icon without stopping dictation. Reopen ExactWhi
 
 ## Troubleshooting
 
-If dictation finishes but nothing appears at the cursor, check **History** for the transcript. In **Settings → General → Troubleshooting**, choose **Open Log Folder** to see what the app checked. **Standard** debug logging is on by default so intermittent failures can be diagnosed. You can turn logging **Off** or choose **Include transcripts** to add excerpts of new results. Log files stay on this Mac, are never uploaded, and rotate within a total of 10 MiB. Switching modes does not delete existing files. See [debug logging](docs/debug-logging.md).
+If dictation finishes but nothing appears at the cursor, check **History** for the transcript. See [support](https://snipnfix.com/apps/exactwhisper/support) for troubleshooting and private help.
 
 ## Build from source
 

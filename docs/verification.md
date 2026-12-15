@@ -2,6 +2,12 @@
 
 Most entries below are historical and describe the indicated build only. Native QA uses a separate test profile and WAVs. Tests distinguish audio captured through the Mac microphone from prerecorded fixture audio.
 
+## Deepgram public release
+
+- GitHub macOS and registry checks passed for [PR #3](https://github.com/kazimshah39/ExactWhisper/pull/3). In isolated Tart, the ExactWhisper 0.2.2 build 35 public DMG passed Gatekeeper and showed the normal first-launch setup. Shortcut recording and Recovery used synthetic audio in a separate QA build.
+- That production app installed Deepgram 1.0.0 from the live catalog. Its worker matched the published SHA-256 and Developer ID. Nova-3 and Nova-2 transcribed synthetic speech through the live HTTPS API from **Transcribe File**. The temporary key was removed from the guest Keychain and revoked, and the guest profile was restored.
+- The v0.2.1 decoder still sees the four original listings, but not Deepgram. The plugin release did not take over GitHub’s Latest release.
+
 ## App-wide debug logging
 
 The focused diagnostics check passed for Off, transcript opt-in and UTF-8 clipping, operation IDs, bounded concurrent rotation across restarts, and an unavailable log directory. Command-line insertion policy and disposable clipboard checks passed. In isolated macOS QA, General defaulted to Standard, Off persisted and wrote no new entries on quit or reopen, Include transcripts persisted, and Open Log Folder opened Finder. A registered shortcut with a fixed audio/reply fixture recorded the stop-time paste rejection `ownWindowFocused`; the result omitted text in Standard and included the expected text after opt-in. The original intermittent failure and real microphone were not reproduced. Daily build 55 was signed, notarized, stapled, and updated in place with a verified rollback archive; it was not reopened.

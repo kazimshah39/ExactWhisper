@@ -1,4 +1,5 @@
 import AVFoundation
+import Darwin
 import Foundation
 
 /// Turns the first audio track into the same PCM WAV used for dictation, without loading the whole file.
@@ -13,21 +14,24 @@ struct FileSpeechInput: Sendable {
     private let revision: Revision
 
     private struct Revision: Equatable, Sendable {
-        let bytes: Int
-        let modified: Date?
-        let resourceID: UInt64?
+        let bytes: off_t
+        let device: dev_t
+        let inode: ino_t
+        let changedSeconds: Int
+        let changedNanoseconds: Int
 
         init(_ url: URL) throws {
-            // Use an uncached URL: the picker may have cached values before the file changed.
-            let values = try URL(filePath: url.path).resourceValues(forKeys: [
-                .isRegularFileKey, .fileSizeKey, .contentModificationDateKey, .fileIdentifierKey
-            ])
-            guard values.isRegularFile == true, let bytes = values.fileSize, bytes > 0 else {
+            // The filesystem change time also moves when a writer restores the old mtime.
+            // Read fresh metadata; the picker may hold cached values.
+            var info = stat()
+            guard lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size > 0 else {
                 throw FileInputError.notAFile
             }
-            self.bytes = bytes
-            modified = values.contentModificationDate
-            resourceID = values.fileIdentifier
+            bytes = info.st_size
+            device = info.st_dev
+            inode = info.st_ino
+            changedSeconds = info.st_ctimespec.tv_sec
+            changedNanoseconds = info.st_ctimespec.tv_nsec
         }
     }
 

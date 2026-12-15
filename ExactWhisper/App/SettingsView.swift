@@ -8,7 +8,9 @@ struct SettingsView: View {
     @State private var page: SectionName = .workflows
     @AppStorage("completedFirstDictation") private var completedFirstDictation = false
     @State private var settingsVisible = true
+    #if DEBUG
     @State private var loggingMode = AppDiagnostics.savedMode
+    #endif
     @State private var readiness = ModelReadiness()
     @State private var pluginStore = PluginStoreState()
 
@@ -250,6 +252,7 @@ struct SettingsView: View {
                 Button(permissions.reviewTitle, action: permissions.open)
                     .accessibilityIdentifier("general.permissions")
             }
+            #if DEBUG
             Section("Troubleshooting") {
                 Picker("Debug logging", selection: $loggingMode) {
                     Text("Off").tag(AppDiagnostics.Mode.off)
@@ -274,6 +277,7 @@ struct SettingsView: View {
                     }
                 }.accessibilityIdentifier("general.openLogFolder")
             }
+            #endif
         }.formStyle(.grouped)
     }
 

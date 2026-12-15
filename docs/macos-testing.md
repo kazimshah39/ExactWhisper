@@ -26,6 +26,8 @@ On a dedicated QA desktop or in an agreed window, set `EXACTWHISPER_DESKTOP_QA=1
 
 `Tests/Plugins/run.sh` checks the production host contract and the standalone Deepgram worker against a synthetic loopback response. No service key is needed. For the Settings and shortcut flow, use [`scripts/qa/deepgram_checks.py`](../scripts/qa/deepgram_checks.py) on an isolated, logged-in Mac guest. Stage the signed Debug **ExactWhisper QA** build, a compiled `NativeQA.swift`, the canonical Deepgram source entry as `source.json`, a short synthetic `fixture.wav`, and a signed QA worker. Build that worker from the Deepgram source with only its production transport URL changed to `http://127.0.0.1:49387/v1/listen` in a temporary source copy. Do not change the worker’s expected wire destination or use that worker outside QA. Sign it with the reserved plugin identifier. Set `EXACTWHISPER_DESKTOP_QA=1` in the guest only. The driver verifies the signed install, key setup, dictation and file upload approval, and Recovery on an error. It restores the guest’s previous QA profile.
 
+To verify the exact published release, compile `scripts/qa/NativeQA.swift` for the disposable `atartqa` Tart guest and run [`scripts/qa/public_deepgram_checks.py`](../scripts/qa/public_deepgram_checks.py) with `EXACTWHISPER_PUBLIC_DMG_QA=1`, `--native`, the release `--version`, `--build`, and `--sha256`, and a temporary Deepgram key supplied on stdin with `--key-stdin`. Choose **Open** if macOS shows its normal first-open confirmation. The check uses the anonymous public DMG and catalog, approves two synthetic file transcriptions, removes the test Keychain item, and restores the previous guest profile. Revoke the temporary API key afterward. Never run this on the daily Mac login.
+
 The [production live check](../PluginRegistry/plugins/deepgram/README.md#build-and-test) is separate. It requires a real API key and sends only synthesized speech. An invalid-key check proves access to the server, not speech recognition.
 
 ## Paste delivery acceptance
@@ -34,7 +36,7 @@ On an isolated QA desktop with Accessibility and event-posting access, compile a
 
 ```sh
 xcrun swiftc -swift-version 6 -warnings-as-errors -o /tmp/exactwhisper-native-insertion \
-  ExactWhisper/Core/AppDiagnostics.swift ExactWhisper/System/{ClipboardPaste,InsertionTarget}.swift Tests/System/NativeInsertionChecks.swift
+  ExactWhisper/System/{ClipboardPaste,InsertionTarget}.swift Tests/System/NativeInsertionChecks.swift
 EXACTWHISPER_DESKTOP_QA=1 /tmp/exactwhisper-native-insertion --desktop --browser
 ```
 

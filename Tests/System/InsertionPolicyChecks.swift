@@ -41,6 +41,17 @@ struct InsertionPolicyChecks {
         precondition(Target.chooseMethod(role: kAXTextAreaRole, enabled: false) == nil)
         precondition(Target.chooseMethod(role: kAXTextAreaRole, editable: false) == nil)
         precondition(Target.chooseMethod(role: kAXTextAreaRole, editable: false, exactField: true, terminal: true) == .terminalPaste)
+        for id in ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "com.github.wez.wezterm",
+                   "org.alacritty", "net.kovidgoyal.kitty", "dev.warp.Warp-Stable", "dev.warp.Warp-Preview"] {
+            let terminal = Target.isTerminal(bundleIdentifier: id, role: kAXTextAreaRole)
+            precondition(terminal)
+            precondition(Target.chooseMethod(role: kAXTextAreaRole, editable: true, exactField: true,
+                                             selectedTextWritable: true, surface: .native, visible: true,
+                                             terminal: terminal) == .terminalPaste)
+        }
+        precondition(Target.isTerminal(bundleIdentifier: nil, role: "AXTerminal"))
+        precondition(Target.isTerminal(bundleIdentifier: nil, role: kAXTextAreaRole, subrole: "AXTerminal"))
+        precondition(!Target.isTerminal(bundleIdentifier: "com.apple.TextEdit", role: kAXTextAreaRole))
         precondition(Target.Method.terminalPaste.requiresSingleLine && Target.Method.fallbackPaste.requiresSingleLine)
         precondition(!Target.Method.selectedText.requiresSingleLine && !Target.Method.paste.requiresSingleLine)
 
