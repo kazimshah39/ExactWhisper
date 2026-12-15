@@ -10,7 +10,6 @@ final class DictationIndicator {
     private var pointerTracking: Task<Void, Never>?
     private var returnFocusTo: NSRunningApplication?
     private var activationObserver: (any NSObjectProtocol)?
-
     init() {
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
@@ -53,10 +52,11 @@ final class DictationIndicator {
             display.maxWidth = max(1, width - 24)
         }
         display.level = notice.phase == .recording ? { [weak controller] in controller?.microphoneLevel ?? 0 } : nil
+        display.retry = { [weak controller] id, click in controller?.retrySlowDictation(id, click: click) }
         display.notice = notice
         display.cancel = { [weak self, weak controller] in
             let previous = self?.returnFocusTo
-            controller?.cancelDictation()
+            controller?.cancelDictation(source: "indicator")
             // Some macOS versions activate an accessory app on a panel click.
             // Give focus back only if this click actually took it.
             if NSApp.isActive, NSApp.activationPolicy() == .accessory,
@@ -69,12 +69,13 @@ final class DictationIndicator {
         if !window.isVisible { window.orderFrontRegardless() }
         if notice.canCancel {
             let width = min(notice.phase.pillWidth, display.maxWidth)
-            updateHitTesting(of: window, width: width, expanded: notice.phase == .fallback)
+            let height: CGFloat = notice.phase == .fallback || notice.phase == .slow ? 54 : 36
+            updateHitTesting(of: window, width: width, height: height)
             pointerTracking = Task { [weak self, weak window] in
                 // The hosting panel is wider than the visible pill for transitions and shadow.
                 // Do not let its transparent area intercept clicks intended for the target app.
                 while !Task.isCancelled, let self, let window {
-                    self.updateHitTesting(of: window, width: width, expanded: notice.phase == .fallback)
+                    self.updateHitTesting(of: window, width: width, height: height)
                     try? await Task.sleep(for: .milliseconds(33))
                 }
             }
@@ -83,19 +84,22 @@ final class DictationIndicator {
         if notice.phase == .message {
             dismissal = Task { [weak controller] in
                 try? await Task.sleep(for: .seconds(4))
-                if !Task.isCancelled { controller?.dismissNotice() }
+                if !Task.isCancelled {
+                    AppDiagnostics.log(.indicator, "message.timeout")
+                    controller?.dismissNotice()
+                }
             }
         }
     }
 
     static func panelFrame(in visible: CGRect) -> CGRect {
+        let height: CGFloat = 98
         let width = min(400, visible.width)
-        return CGRect(x: visible.midX - width / 2, y: visible.maxY - 20 - 98, width: width, height: 98)
+        return CGRect(x: visible.midX - width / 2, y: visible.maxY - 20 - height, width: width, height: height)
     }
 
-    private func updateHitTesting(of window: NSPanel, width: CGFloat, expanded: Bool) {
+    private func updateHitTesting(of window: NSPanel, width: CGFloat, height: CGFloat) {
         let frame = window.frame
-        let height: CGFloat = expanded ? 54 : 36
         let hit = CGRect(x: frame.midX - width / 2, y: frame.maxY - height, width: width, height: height)
         let hovered = hit.contains(NSEvent.mouseLocation)
         if display.hovered != hovered { display.hovered = hovered }
@@ -141,6 +145,7 @@ final class DictationIndicator {
         window.hasShadow = false
         window.level = .floating
         window.isExcludedFromWindowsMenu = true
+        window.sharingType = .none
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let host = IndicatorHostingView(rootView: IndicatorView(display: display))
         host.sizingOptions = []
@@ -167,6 +172,7 @@ private final class IndicatorDisplay {
     var hovered = false
     @ObservationIgnored var level: (() -> Double)?
     @ObservationIgnored var cancel: (() -> Void)?
+    @ObservationIgnored var retry: ((UUID, InsertionTarget.Interaction?) -> Void)?
 }
 
 private struct IndicatorView: View {
@@ -176,11 +182,61 @@ private struct IndicatorView: View {
         Group {
             if let notice = display.notice {
                 IndicatorPill(notice: notice, icon: display.icon, maxWidth: display.maxWidth,
-                    hovered: display.hovered, readLevel: { display.level?() ?? 0 }, cancel: { display.cancel?() })
+                    hovered: display.hovered, readLevel: { display.level?() ?? 0 }, cancel: { display.cancel?() },
+                    retry: { id, click in display.retry?(id, click) })
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.colorScheme, .dark)
+    }
+}
+
+/// A mouse click must not make a nonactivating accessory app the active app.
+private struct IndicatorPanelButton: NSViewRepresentable {
+    let title: String
+    let identifier: String
+    var prominent = false
+    var tracksClick = false
+    let action: (InsertionTarget.Interaction?) -> Void
+
+    final class ButtonView: NSButton {
+        var onAction: ((InsertionTarget.Interaction?) -> Void)?
+        var tracksClick = false
+        private var click: InsertionTarget.Interaction?
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var needsPanelToBecomeKey: Bool { false }
+        override func shouldDelayWindowOrdering(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            NSApp.preventWindowOrdering()
+            if tracksClick, event.type == .leftMouseDown { click = .current() }
+            defer { click = nil }
+            super.mouseDown(with: event)
+        }
+        @objc func clicked() {
+            let action = onAction
+            let interaction = click
+            DispatchQueue.main.async { action?(interaction) }
+        }
+    }
+
+    func makeNSView(context: Context) -> ButtonView {
+        let button = ButtonView(title: title, target: nil, action: #selector(ButtonView.clicked))
+        button.target = button
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.font = .systemFont(ofSize: 12, weight: prominent ? .semibold : .regular)
+        return button
+    }
+
+    func updateNSView(_ button: ButtonView, context: Context) {
+        button.title = title
+        button.setAccessibilityIdentifier(identifier)
+        button.tracksClick = tracksClick
+        button.onAction = action
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ButtonView, context: Context) -> CGSize? {
+        nsView.intrinsicContentSize
     }
 }
 
@@ -191,13 +247,16 @@ private struct IndicatorPill: View {
     let hovered: Bool
     let readLevel: () -> Double
     let cancel: () -> Void
+    let retry: (UUID, InsertionTarget.Interaction?) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revealed = false
 
     var body: some View {
         ZStack {
-            if notice.phase == .message || notice.phase == .fallback {
+            if let id = notice.retryID {
+                slowFeedback(id)
+            } else if notice.phase == .message || notice.phase == .fallback {
                 feedback
             } else {
                 compact
@@ -215,7 +274,7 @@ private struct IndicatorPill: View {
         .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
         .contentShape(shape)
         .overlay {
-            if notice.canCancel {
+            if notice.canCancel && notice.retryID == nil {
                 IndicatorCancel(action: cancel)
                     .help([notice.engine, "Click to cancel"].compactMap { $0 }.joined(separator: "\n"))
             }
@@ -228,7 +287,7 @@ private struct IndicatorPill: View {
     }
 
     private var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: notice.phase == .message || notice.phase == .fallback ? 18 : 22)
+        RoundedRectangle(cornerRadius: notice.phase.pillWidth == 360 ? 18 : 22)
     }
 
     private var compact: some View {
@@ -257,6 +316,26 @@ private struct IndicatorPill: View {
         }
     }
 
+    private func slowFeedback(_ id: UUID) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(notice.label).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                Text(notice.message).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            IndicatorPanelButton(title: "Retry Now", identifier: "dictation.retry", prominent: true, tracksClick: true) {
+                retry(id, $0)
+            }
+            .help("Retry this recording with the same transcription choice.")
+            Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                .accessibilityHidden(true)
+                .frame(width: 28, height: 32)
+                .overlay { IndicatorCancel(action: cancel).help("Cancel dictation") }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 54)
+    }
+
     private var feedback: some View {
         HStack(spacing: 8) {
             Image(systemName: notice.phase == .fallback ? "arrow.trianglehead.swap" : "text.bubble")
@@ -282,7 +361,7 @@ private extension DictationController.Notice.Phase {
         switch self {
         case .recording: 69
         case .processing: 62
-        case .message, .fallback: 360
+        case .message, .fallback, .slow: 360
         }
     }
 }

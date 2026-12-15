@@ -20,12 +20,17 @@ SOURCE_KEYS = {'id', 'name', 'author', 'summary', 'models', 'destination', 'requ
                'minimumMacOS', 'architecture', 'sourceDirectory'}
 RESERVED = {'718ea428-8f3c-4a06-a00a-000000000001', '718ea428-8f3c-4a06-a00a-000000000002'}
 DEVELOPER_EXAMPLES = {'4a4f28f0-680c-4248-9238-a8a9aaad941d'}
-REPOSITORY = 'kazimshah39/exactwhisper'
+REPOSITORY = 'kazimshah39/ExactWhisper'
 REMOTE = f'https://github.com/{REPOSITORY}.git'
 FEED = 'PluginRegistry/full-models/catalog-v1.json'
 FEED_URL = f'https://raw.githubusercontent.com/{REPOSITORY}/main/{FEED}'
+# These plugins need explicit host support. Old hosts only read the plugins array.
+HOST_PLUGINS = {'e8b67f38-10e4-4e93-a26d-bde1d541c250'}
 # Run only reviewed first-party recipes on the signing Mac. Build community code elsewhere.
-LOCAL_RECIPES = {'156b8506-fd90-481b-ad38-49d1eb6b2890': 'PluginRegistry/plugins/openai-compatible/build.sh'}
+LOCAL_RECIPES = {
+    '156b8506-fd90-481b-ad38-49d1eb6b2890': 'PluginRegistry/plugins/openai-compatible/build.sh',
+    'e8b67f38-10e4-4e93-a26d-bde1d541c250': 'PluginRegistry/plugins/deepgram/build.sh',
+}
 
 
 def require(condition, message):
@@ -126,7 +131,10 @@ def package(args, root):
             (args.out / (asset + '.notary.json')).write_text(json.dumps(result, indent=2) + '\n')
         release = release_metadata(entry, args.version, binary)
         if args.qa:
-            output = (json.dumps({'schemaVersion': 1, 'plugins': [release]}, indent=2) + '\n').encode()
+            if entry['id'] in HOST_PLUGINS:
+                output = feed_bytes({entry['id']: release})
+            else:
+                output = (json.dumps({'schemaVersion': 1, 'plugins': [release]}, indent=2) + '\n').encode()
         else:
             entries = {}
             if args.previous_feed:
@@ -143,19 +151,22 @@ def package(args, root):
 def read_feed(data):
     require(len(data) <= MAX_FEED, 'Oversized release feed')
     contents = json.loads(data)
-    require(isinstance(contents, dict) and contents.keys() == {'schemaVersion', 'plugins'} and
-            type(contents['schemaVersion']) is int and contents['schemaVersion'] == 1 and
-            isinstance(contents['plugins'], list), 'Invalid release feed')
-    entries = contents['plugins']
-    require(1 <= len(entries) <= 100, 'Invalid release entry count')
+    require(isinstance(contents, dict) and {'schemaVersion', 'plugins'} <= contents.keys() <=
+            {'schemaVersion', 'plugins', 'hostPlugins'} and type(contents['schemaVersion']) is int and
+            contents['schemaVersion'] == 1, 'Invalid release feed')
     indexed = {}
-    for entry in entries:
-        require(isinstance(entry, dict) and isinstance(entry.get('id'), str), 'Invalid release entry')
-        identifier = entry['id']
-        require(str(UUID(identifier)) == identifier and identifier not in indexed and identifier not in DEVELOPER_EXAMPLES,
-                'Unexpected, duplicate or developer-only release ID')
-        version(entry['version'])
-        indexed[identifier] = entry
+    for bucket in ('plugins', 'hostPlugins'):
+        entries = contents.get(bucket, [])
+        require(isinstance(entries, list) and len(indexed) + len(entries) <= 100, 'Invalid release entry count')
+        for entry in entries:
+            require(isinstance(entry, dict) and isinstance(entry.get('id'), str), 'Invalid release entry')
+            identifier = entry['id']
+            require(str(UUID(identifier)) == identifier and identifier not in indexed and identifier not in DEVELOPER_EXAMPLES,
+                    'Unexpected, duplicate or developer-only release ID')
+            require((identifier in HOST_PLUGINS) == (bucket == 'hostPlugins'), 'Wrong catalog section for plugin')
+            version(entry['version'])
+            indexed[identifier] = entry
+    require(indexed, 'Invalid release entry count')
     return indexed
 
 
@@ -193,8 +204,12 @@ def release_metadata(entry, version_text, binary):
 
 
 def feed_bytes(entries):
-    data = (json.dumps({'schemaVersion': 1, 'plugins': [entries[key] for key in sorted(entries)]},
-                       ensure_ascii=False, indent=2) + '\n').encode()
+    feed = {'schemaVersion': 1, 'plugins': [], 'hostPlugins': []}
+    for key in sorted(entries):
+        feed['hostPlugins' if key in HOST_PLUGINS else 'plugins'].append(entries[key])
+    if not feed['hostPlugins']:
+        del feed['hostPlugins']
+    data = (json.dumps(feed, ensure_ascii=False, indent=2) + '\n').encode()
     read_feed(data)
     return data
 

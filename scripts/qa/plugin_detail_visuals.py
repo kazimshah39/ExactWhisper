@@ -10,7 +10,7 @@ import time
 import engine_settings_checks as engine
 import session_checks as qa
 
-DISCOVER_CARD = 'catalog.detail.61D6BAB4-98BC-406A-B0FE-698DF6D58419'
+DISCOVER_ROW = 'catalog.detail.156B8506-FD90-481B-AD38-49D1EB6B2890'
 COHERE = '61d6bab4-98bc-406a-b0fe-698df6d58419'
 BACK = 'plugins.detail.back'
 REMOVE = 'officialModel.remove.cohere-transcribe-2-nano-q8_0'
@@ -96,7 +96,8 @@ def check(work):
     key(49)
     engine.see(card)
     qa.tool('click', qa.ID, 'plugins.tab.discover')
-    engine.see(DISCOVER_CARD)
+    page = engine.see(DISCOVER_ROW)
+    assert 'catalog.detail.' + COHERE.upper() not in page, page
     capture(work, 'discover-minimum')
     qa.tool('size', qa.ID, 'Settings', 1000, 690)
     capture(work, 'discover-wide')

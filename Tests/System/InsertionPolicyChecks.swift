@@ -77,6 +77,6 @@ struct InsertionPolicyChecks {
             precondition(event.flags.rawValue == CGEventFlags.maskCommand.rawValue | 0x0008)
             precondition(event.getIntegerValueField(.keyboardEventKeycode) == Int64(key))
         }
-        print("Insertion policy passed: native, browser and opaque editors; Command–V reservation; automatic vs. explicit targets; protected controls; input changes after stop; paste events.")
+        print("Insertion policy passed: target safety and clipboard paste events.")
     }
 }

@@ -8,13 +8,6 @@ targets:
     platform: macOS
     sources:
       - ExactWhisper
-      # Optional user-supplied artwork for local builds only.
-      - path: build/LocalBrand/Cohere.xcassets
-        buildPhase: resources
-        optional: true
-      - path: build/LocalBrand/Codex.xcassets
-        buildPhase: resources
-        optional: true
       - path: PluginRegistry/plugins/parakeet/model-files.json
         buildPhase: resources
       - path: PluginRegistry/plugins/cohere-local/cohere-model-files.json
@@ -61,8 +54,8 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_HARDENED_RUNTIME: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.kazim.exactwhisper
-        EXACTWHISPER_PLUGIN_REPOSITORY: kazimshah39/exactwhisper
-        EXACTWHISPER_PLUGIN_CATALOG_URL: https://raw.githubusercontent.com/kazimshah39/exactwhisper/main/PluginRegistry/full-models/catalog-v1.json
+        EXACTWHISPER_PLUGIN_REPOSITORY: kazimshah39/ExactWhisper
+        EXACTWHISPER_PLUGIN_CATALOG_URL: https://raw.githubusercontent.com/kazimshah39/ExactWhisper/main/PluginRegistry/full-models/catalog-v1.json
         EXACTWHISPER_DISPLAY_NAME: ExactWhisper
         ARCHS: arm64
         SWIFT_VERSION: "6.0"

@@ -5,6 +5,7 @@ struct DictionaryChecks {
     static func main() throws {
         try formatAndApproval()
         try orderedCorrectionsAndComparison()
+        try normalizedPhrasePriority()
         try codexProductName()
         try boundedOutput()
         try legacySettings()
@@ -52,6 +53,22 @@ struct DictionaryChecks {
         let turkish = library.apply(to: "I i İ ı", language: "tr-TR", format: .raw, useDictionary: true)
         check(turkish == library.apply(to: "I i İ ı", language: "en-US", format: .raw, useDictionary: true),
               "Changing the shortcut locale cannot change trigger identity or conflict detection")
+    }
+
+    private static func normalizedPhrasePriority() throws {
+        for spaces in [" ", "         ", "\t \u{00a0}\t", "\u{202f}"] {
+            let short = DictionaryCorrection(from: "plover\(spaces)CRM", to: "PloverCRM")
+            let long = DictionaryCorrection(from: "plover CRM notes", to: "Plover Notes")
+            for rules in [[short, long], [long, short]] {
+                var library = DictionaryLibrary()
+                let file = try DictionaryDocument(corrections: rules).encoded()
+                try library.importDocument(DictionaryDocument.decode(file))
+                let input = "Try PLOVER\tnow; PLOVER\tCRM\u{00a0}notes. Then Plover CRM."
+                check(library.apply(to: input, format: .raw, useDictionary: true) ==
+                      "Try PLOVER\tnow; Plover Notes. Then PloverCRM.", "Flexible spaces must not change longest-phrase priority")
+                check(library.apply(to: input, format: .raw, useDictionary: false) == input, "Dictionary off preserves the raw reply")
+            }
+        }
     }
 
     private static func codexProductName() throws {

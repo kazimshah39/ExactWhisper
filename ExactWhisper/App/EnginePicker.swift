@@ -19,14 +19,14 @@ struct EnginePicker: View {
             if let selection, !available.contains(selection) {
                 LabeledContent(title) {
                     if available.isEmpty && noneLabel == nil {
-                        Text("No ready engines").foregroundStyle(.secondary)
+                        Text("No options ready").foregroundStyle(.secondary)
                     } else {
-                        Menu("Choose Engine…") {
+                        Menu("Choose…") {
                             if let noneLabel { Button(noneLabel) { self.selection = nil } }
                             ForEach(available, id: \.self) { choice in
                                 Button(controller.choiceName(choice)) { self.selection = choice }
                             }
-                        }.accessibilityLabel("\(title): Choose Engine")
+                        }.accessibilityLabel("\(title): Choose an option")
                     }
                 }
                 Text(retainedMessage(selection)).font(.caption).foregroundStyle(.secondary)
@@ -43,8 +43,10 @@ struct EnginePicker: View {
 
     private func retainedMessage(_ choice: ModelChoice) -> String {
         let name = controller.choiceName(choice)
-        guard let check = availability.check(for: choice, connection: controller.engine(for: choice)) else {
-            return "Saved engine: \(name)"
+        let connection = controller.engine(for: choice)
+        if connection?.needsDeepgramKey == true { return "Saved choice: \(name)" }
+        guard let check = availability.check(for: choice, connection: connection) else {
+            return "Saved choice: \(name)"
         }
         let status = readiness.status(check)
         if status == .checking { return "Checking \(name)…" }
@@ -70,7 +72,7 @@ struct EnginePickerOptions {
         checks = Set(entries.compactMap(\.1))
         available = entries.compactMap { choice, check in
             guard let check else { return choice }
-            return readiness.status(check).isReadyOffline ? choice : nil
+            return readiness.status(check).allowsWorkflowEnablement ? choice : nil
         }
     }
 }
@@ -83,7 +85,12 @@ enum EnginePickerAvailability: Hashable {
     case anyReadyLanguage
 
     func check(for choice: ModelChoice, connection: EngineConnection?) -> ModelReadiness.Selection? {
-        guard let connection, connection.kind == .apple || connection.officialPlugin?.isLocal == true else { return nil }
+        guard let connection else { return nil }
+        if connection.officialPlugin == .deepgram {
+            if case .recordingLanguage(let language) = self { return .init(choice: choice, language: language) }
+            return nil
+        }
+        guard connection.kind == .apple || connection.officialPlugin?.isLocal == true else { return nil }
         switch self {
         case .recordingLanguage(let language): return .init(choice: choice, language: language)
         case .language(let language) where connection.kind == .apple: return .init(choice: choice, language: language)

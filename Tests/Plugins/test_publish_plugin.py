@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import plugin_catalog as catalog
 
-ID = next(iter(catalog.LOCAL_RECIPES))
+ID = 'e8b67f38-10e4-4e93-a26d-bde1d541c250'
 OTHER = '61d6bab4-98bc-406a-b0fe-698df6d58419'
 VERSION = '1.0.3'
 ASSET = f'{ID}-{VERSION}-arm64'
@@ -35,7 +35,7 @@ class PublishTests(unittest.TestCase):
         feed = self.repo / catalog.FEED
         feed.parent.mkdir()
         self.before = catalog.read_feed((REPO / catalog.FEED).read_bytes())
-        self.before[ID]['version'] = '1.0.2'
+        self.before.pop(ID, None)
         feed.write_bytes(catalog.feed_bytes(self.before))
         self.git('add', '.')
         self.git('commit', '-m', 'Reviewed source')
@@ -111,6 +111,12 @@ class PublishTests(unittest.TestCase):
         after = self.live()
         self.assertEqual(after[ID]['version'], VERSION)
         self.assertEqual(after[OTHER], self.before[OTHER])
+        raw = json.loads(catalog.feed_bytes(after))
+        self.assertEqual(raw['hostPlugins'], [after[ID]])
+        self.assertEqual(raw['plugins'], json.loads(catalog.feed_bytes(self.before))['plugins'])
+        raw['plugins'].append(raw['hostPlugins'].pop())
+        with self.assertRaisesRegex(ValueError, 'Wrong catalog section'):
+            catalog.read_feed(json.dumps(raw).encode())
         self.assertEqual(self.events, ['public-download', 'audit', 'read-live'])
         self.events.clear()
         catalog.publish(self.args)
@@ -118,10 +124,14 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.events, ['public-download', 'audit', 'read-live'])
 
     def test_old_version_is_rejected_before_build_or_upload(self):
+        catalog.publish(self.args)
+        before = self.live()
+        self.events.clear()
+        self.info = None
         self.args.version = '1.0.2'
         with self.assertRaisesRegex(ValueError, 'Use a new version'):
             catalog.publish(self.args)
-        self.assertEqual(self.live(), self.before)
+        self.assertEqual(self.live(), before)
         self.assertEqual(self.events, [])
 
 

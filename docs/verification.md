@@ -2,6 +2,72 @@
 
 Most entries below are historical and describe the indicated build only. Native QA uses a separate test profile and WAVs. Tests distinguish audio captured through the Mac microphone from prerecorded fixture audio.
 
+## App-wide debug logging
+
+The focused diagnostics check passed for Off, transcript opt-in and UTF-8 clipping, operation IDs, bounded concurrent rotation across restarts, and an unavailable log directory. Command-line insertion policy and disposable clipboard checks passed. In isolated macOS QA, General defaulted to Standard, Off persisted and wrote no new entries on quit or reopen, Include transcripts persisted, and Open Log Folder opened Finder. A registered shortcut with a fixed audio/reply fixture recorded the stop-time paste rejection `ownWindowFocused`; the result omitted text in Standard and included the expected text after opt-in. The original intermittent failure and real microphone were not reproduced. Daily build 55 was signed, notarized, stapled, and updated in place with a verified rollback archive; it was not reopened.
+
+## Retry a slow dictation
+
+Build 53 offers **Retry Now** after five seconds without adding a shortcut or setting. In isolated macOS QA, fast takes stayed compact and an untouched slow take completed without a second request. A real indicator click reused the same WAV once, ignored the late original reply, and pasted once into the original TextEdit field. Switching documents withheld the paste. Cancel discarded the recording, a failed retry tried the approved backup once, and a failed retry with no backup went to Recovery. The signed Release passed notarization, Gatekeeper, and a disposable upgrade with rollback; the daily update was staged. No microphone or live provider was used. Evidence: `build/qa/dictation-retry/`.
+
+## Native Settings sheets
+
+Isolated Tart QA verified that Dictionary, History, and Recovery settings attach to Settings as modal sheets, not popovers. History retention changes only on Save. Recovery keeps recordings when cancelled and removes older audio only after confirming the shorter limit in the same sheet. Workflow More Options and removal review preserve the workflow draft when returning. The developer help, Apple Speech language management, supported-language list, and Deepgram key form opened as sheets and could be dismissed. No real provider calls or key changes in this check. Evidence: `build/qa/modal-sheets/run.log`.
+
+## Quick Add to Dictionary
+
+Build 62 fixes Quick Add window placement. On the isolated Mac, the previous build opened 190 pt to the right of center. The updated panel opened within one point of the center of the display’s usable area and stayed centered when a validation error appeared and cleared. Escape still closed the panel without activating ExactWhisper. Evidence: `build/qa/quick-add-center/`. Tested on one display.
+
+Build 60 replaces edit learning (builds 39–59) with an explicit **Quick Add to Dictionary** shortcut. Removed: field and terminal observation after paste, Suggestions, correction popups and Undo, the Pi bridge and extension, **Teach Last Dictation**, and the Auto-learned badge and filter. History → **Teach Dictionary…** remains. Saved rules are unchanged.
+
+Isolated Tart QA with the real shortcut: in TextEdit, keyboard-only entry (type, Return, type, Return) saved the rule. TextEdit stayed frontmost, kept its document, and took the next keystroke. A duplicate kept the panel and both fields with an error. Escape and a second shortcut press closed it without saving. The next dictation used the new rule. In Ghostty 1.4.0 + Herdr 0.9.5 + Pi 1.10.0, Return saved in the panel without changing or submitting the Pi draft. Ghostty stayed frontmost, and the clipboard was byte-identical. General and Dictionary show no Teach Last, Learn from edits, Suggestions, Auto-learned, or Pi extension controls. Dictionary, insertion, clipboard, Routing, and diagnostics checks passed. Build 60 was signed, notarized, stapled, accepted by Gatekeeper, and staged to install on quit. Evidence: `build/qa/quick-add/`. Not tested: VoiceOver, multiple displays, and full-screen Spaces.
+
+## Dictionary investigation: saved rules versus speech recognition
+
+- Read the daily settings without changing them: 4,538 saved replacements (1,481 target spellings), and both enabled workflows had **Use Dictionary** on. The dictionary handles the engine’s written output, not its audio or pronunciation. It does not learn unseen aliases.
+- Ran the same five synthetic speech clips through signed Parakeet TDT v3 and Cohere Transcribe 2 Nano workers with networking blocked; no personal recordings or cloud calls. Replayed all ten raw outputs with the saved dictionary on and off. The saved rules fixed `Swift UI` and `Plover CRM` when those forms appeared. Both engines also emitted `Clover CRM`, which had no rule. In an everyday control, `arm → ARM64`, `plane → plan`, and `flower → plover` changed ordinary words. A temporary dictionary using only full-phrase aliases corrected all four brand clips and left the other six outputs byte-for-byte unchanged. Those temporary rules were not applied to the daily profile.
+- Reproduced and fixed one matcher bug: a short trigger padded with spaces could run ahead of a longer matching phrase. The regression test failed before the fix and passed after it with spaces, tabs, and nonbreaking spaces, in both import orders. The 4,538-rule FluidVoice-compatible file still imported and round-tripped. On the short replay clips, the saved dictionary took about 10–11 ms per result in an optimized build, before and after the change; this does not measure model speed or long files.
+- In headless Tart, saved replacements through the Dictionary UI and used the real Deepgram worker against a guest-only fixture. The same shortcut returned the corrected text in History with the dictionary on and the byte-identical reply with it off. Transcribe File applied the dictionary independently of that workflow switch, without changing History or the source. Recovery honored the on/off switch saved with each failed take. The test used eight approved WAV-only loopback requests and restored the guest’s profile and preferences; no key or vocabulary went to a provider. Evidence: `build/DictionaryInvestigation/`.
+- Reference check: [FluidVoice v1.6.13](https://github.com/altic-dev/FluidVoice/blob/v1.6.13/Sources/Fluid/Services/ASRService.swift#L7576-L7621) also applies literal replacements after recognition; its [supported local models can separately rescore with custom vocabulary](https://github.com/altic-dev/FluidVoice/blob/v1.6.13/Sources/Fluid/Services/FluidAudioProvider.swift#L618-L651). [TypeWhisper v1.8.3](https://github.com/TypeWhisper/typewhisper-mac/blob/v1.8.3/TypeWhisper/Services/DictionaryService.swift#L874-L925) applies ordered corrections separately from hints. Its [Deepgram adapter](https://github.com/TypeWhisper/typewhisper-mac/blob/v1.8.3/TypeWhisperPluginSDK/Plugins/DeepgramPlugin/DeepgramPlugin.swift#L1098-L1110) can send enabled terms as `keyterm` or `keywords`. The local TypeWhisper export contained 145 standalone terms as well as the corrections. ExactWhisper only uses replacements and sends no vocabulary. It did not add recognition hints or import standalone terms as replacement rules.
+
+- Private build 38 passed signing, notarization and Gatekeeper. The installer upgraded an isolated copy of build 37 and kept a verified rollback. The daily update was staged to install on quit without changing the personal dictionary; no public release was made.
+
+## Paste Last on shortcut press
+
+- In headless Tart, a signed QA build pasted exactly once into the real Pi draft, a Chrome input and TextEdit while the registered Command–Option–V was still held. Key repeat and release added nothing. An initial session-level attempt posted but did not reach the Pi draft; sending the separate Command–V to the verified app reached it without changing held keys. Auto-paste still used the existing path. The plain and rich clipboard were preserved, a protected item still blocked paste with the right explanation, and no Pi prompt or Chrome Enter was sent. Evidence: `build/qa/paste-last-on-press/`.
+
+## Paste Last on shortcut release
+
+- In headless Tart with Ghostty → Herdr → Pi, the signed build received the registered Paste Last chord. It did not paste during a hold over one second or on key repeat. The real Pi draft gained exactly one result after the last key was released, in either release order. A protected clipboard item stayed untouched and the app explained why it did not paste. The next deliberate Paste Last worked, normal auto-paste still worked, plain and rich clipboard data were preserved, and no prompt was submitted. No physical keyboard or live speech test. Insertion and disposable clipboard checks passed. Evidence: `build/qa/paste-last-release/`.
+
+## Compact plugin lists
+
+- In headless Tart at the 790-point minimum width, the compact rows appeared as accessible buttons. With a guest-only catalog and signed fixtures, filtering, install-to-setup navigation, search exclusion, the all-installed state, and reappearance after removal without a refresh passed. An available update appeared only in Installed. No provider requests or microphone use. Evidence: `build/qa/compact-plugins/`.
+- Signed and notarized arm64 build 34 replaced the closed daily app. The installed signature and executable hash matched; a rollback archive was kept. It was not reopened or published.
+
+## Deepgram plugin icon
+
+- In headless Tart at the 790-point minimum Settings width, the signed QA app showed Deepgram’s official square lettermark in Discover, Installed, and both detail states, with the correct light and dark variants. Installing Deepgram 1.0.0 from live Discover took the app to its API key setup. No key was entered and no audio was sent. The guest profile and appearance were restored. Evidence: `build/DeepgramMarkQA/evidence/`.
+- Private build 37 passed Developer ID, notarization, staple, and Gatekeeper checks. Its compiled Deepgram asset renditions matched the QA build’s. The staged archive upgraded an isolated copy of build 36 and kept a verified rollback. The daily update was staged to install on quit. This change did not republish the app or plugin.
+
+## Deepgram plugin
+
+- The macOS checks passed. The executable loopback fixture covered raw WAV uploads, Token authentication, Nova-3/Nova-2 language selection, valid silence, provider errors, response limits and redirect rejection. The host checks verified the fixed catalog destination, model allowlist, scope of upload approval, unchanged executable requirement, private stdin, and update compatibility.
+- In headless Tart, a signed **ExactWhisper QA** app installed a signed test worker from a guest-only catalog. A synthetic key was saved in Keychain without posting audio. The configured shortcut sent exactly one Nova-3 French (Canada) request after stop, not before, and added its result to History. Transcribe File sent one Nova-2 multilingual request after approval and left History and the source file alone. A fixture 401 saved a take without retrying. Switching to Nova-2 in Recovery required separate approval, then sent the original WAV once, added the result to History, and removed the saved take. Removing the key blocked the shortcut before recording and left no test key behind. The test worker’s only transport difference was a hardwired guest loopback URL. Evidence: `build/DeepgramQA/evidence/`.
+- Apple accepted the production arm64 worker and app build 33 for notarization. Build 33 passed Gatekeeper and was installed on quit. The daily copy has since moved to build 34, which retains Deepgram support. The notarized production worker transcribed the synthetic test sentence on both Nova-3 (automatic multilingual) and Nova-2 (English, United States) over Deepgram’s live HTTPS API. An invalid-key request returned the expected authorization error. The temporary live-test key was revoked, and no private audio was used. This was the pre-release test. The public release was verified separately below.
+
+### Public release: ExactWhisper 0.2.2 and Deepgram 1.0.0
+
+- [PR #3](https://github.com/kazimshah39/ExactWhisper/pull/3) passed the macOS and registry checks. The publicly downloaded DMG matched the Apple-notarized, stapled candidate. The quarantined download passed Gatekeeper in Tart and showed first-run setup. The guest had no physical microphone.
+- The downloaded app installed Deepgram 1.0.0 from the real Discover feed. Its executable matched the published SHA-256 and Developer ID. Both Nova-3 and Nova-2 transcribed synthesized speech through the live HTTPS API from **Transcribe File**. The guest Keychain item was deleted, the temporary Deepgram key was revoked, and the prior guest profile was restored.
+- The v0.2.1 decoder still read all four previous listings unchanged and did not see Deepgram. GitHub’s Latest release stayed on the app. Evidence: `build/DeepgramQA/evidence/public-smoke.log`, `legacy-catalog.log`, `dmg-build.log`, and `plugin-release.log`.
+
+## Offline model loading during dictation
+
+- The app compiled, and the CLI process checks passed: the model is prepared before the WAV path is sent, the same worker takes the audio, waiting after readiness does not use the transcript deadline, and discard, timeout, and cancellation reap the worker. The existing one-shot and loopback checks also passed.
+- Developer ID signed QA executables ran with networking denied. Parakeet TDT v3, Nemotron, Cohere Transcribe 2 Nano, and Cohere 03-2026 Q4_K all acknowledged readiness before receiving a WAV and matched their one-shot transcripts. TDT v3 and Nano also returned empty text for digital silence. First signed Parakeet loads took about 12–15 seconds; once those workers received the WAV, they finished in about 0.09–0.13 seconds. These are fixture timings, not live dictation or a cold-boot benchmark. Evidence: `build/OfflinePreloadQA/`.
+- No desktop/microphone run or public release. The installed app and public catalog were not changed by this check. Live preload requires the new host and the paired plugin releases.
+
 ## Settings feedback
 
 - Build 32 uses one title-side message slot for Settings pages and plugin details. The focused file-message and History storage checks passed, as did the release build, notarization, and Gatekeeper checks. The daily update was staged without restarting the app.

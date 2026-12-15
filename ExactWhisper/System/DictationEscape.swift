@@ -20,12 +20,19 @@ final class DictationEscape {
             if !consumed { uninstall() }
         } else if tap == nil {
             // Use existing Accessibility access. Never request access from a key handler.
-            guard AXIsProcessTrusted(), !IsSecureEventInputEnabled() else { return }
+            guard AXIsProcessTrusted(), !IsSecureEventInputEnabled() else {
+                AppDiagnostics.log(.shortcut, "escape.unavailable", ["accessibility": String(AXIsProcessTrusted()),
+                    "secureInput": String(IsSecureEventInputEnabled())])
+                return
+            }
             let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue) | (CGEventMask(1) << CGEventType.keyUp.rawValue)
             guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                                eventsOfInterest: mask, callback: Self.receive,
                                                userInfo: Unmanaged.passUnretained(self).toOpaque()),
-                  let source = CFMachPortCreateRunLoopSource(nil, port, 0) else { return }
+                  let source = CFMachPortCreateRunLoopSource(nil, port, 0) else {
+                AppDiagnostics.log(.shortcut, "escape.tapCreationFailed")
+                return
+            }
             self.tap = port
             self.source = source
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
@@ -58,6 +65,7 @@ final class DictationEscape {
 
     private func handle(_ type: CGEventType, flags: CGEventFlags, repeated: Bool) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            AppDiagnostics.log(.shortcut, "escape.tapDisabled", ["reason": type == .tapDisabledByTimeout ? "timeout" : "userInput"])
             if let tap, (consumed || cancel != nil), AXIsProcessTrusted(), !IsSecureEventInputEnabled() {
                 CGEvent.tapEnable(tap: tap, enable: true)
             } else { uninstall() }

@@ -22,13 +22,19 @@ A spare Mac is a better investment than a local VM if you need frequent full-sys
 
 On a dedicated QA desktop or in an agreed window, set `EXACTWHISPER_DESKTOP_QA=1` for the individual foreground command, rebuild `scripts/qa/NativeQA.swift` before use, and follow the fixture requirements in the specific QA script. Do not export the opt-in in a shell profile or general CI configuration. The daily installer separately requires `EXACTWHISPER_DAILY_UPDATE=1`. Use `EXACTWHISPER_WAIT_FOR_QUIT=1` to stage the update while the app is running and install after the user quits. The installer verifies the signature and binary on disk and keeps a rollback archive. It does not quit or reopen the app. These are deliberate opt-ins, not isolation or a substitute for checking the target Mac. Do not run older unguarded helpers from `build/` on the active desktop.
 
+## Deepgram acceptance
+
+`Tests/Plugins/run.sh` checks the production host contract and the standalone Deepgram worker against a synthetic loopback response. No service key is needed. For the Settings and shortcut flow, use [`scripts/qa/deepgram_checks.py`](../scripts/qa/deepgram_checks.py) on an isolated, logged-in Mac guest. Stage the signed Debug **ExactWhisper QA** build, a compiled `NativeQA.swift`, the canonical Deepgram source entry as `source.json`, a short synthetic `fixture.wav`, and a signed QA worker. Build that worker from the Deepgram source with only its production transport URL changed to `http://127.0.0.1:49387/v1/listen` in a temporary source copy. Do not change the worker’s expected wire destination or use that worker outside QA. Sign it with the reserved plugin identifier. Set `EXACTWHISPER_DESKTOP_QA=1` in the guest only. The driver verifies the signed install, key setup, dictation and file upload approval, and Recovery on an error. It restores the guest’s previous QA profile.
+
+The [production live check](../PluginRegistry/plugins/deepgram/README.md#build-and-test) is separate. It requires a real API key and sends only synthesized speech. An invalid-key check proves access to the server, not speech recognition.
+
 ## Paste delivery acceptance
 
 On an isolated QA desktop with Accessibility and event-posting access, compile and run the native insertion fixture. It opens a temporary Chrome profile and a local `contenteditable` editor. With Chrome's renderer Accessibility enabled for the fixture, it focuses the editor before capturing at stop, then changes the page title without leaving the editor or sending input. It requires one real paste event and the expected text at the caret. It also sends a normal Command–V as soon as the dictation appears, while the pasteboard is still staged, and checks that Chrome pastes the original clipboard instead of repeating the dictation. It checks Paste Last delivery, no Enter, clipboard restoration, and rejection after switching from the stop-time editor or changing the page address or tab, and a fresh paste into a second field. Add `--opaque-browser` to test automatic and explicit delivery into an already-focused editor with Chrome's default Accessibility behavior.
 
 ```sh
 xcrun swiftc -swift-version 6 -warnings-as-errors -o /tmp/exactwhisper-native-insertion \
-  ExactWhisper/System/{ClipboardPaste,InsertionTarget}.swift Tests/System/NativeInsertionChecks.swift
+  ExactWhisper/Core/AppDiagnostics.swift ExactWhisper/System/{ClipboardPaste,InsertionTarget}.swift Tests/System/NativeInsertionChecks.swift
 EXACTWHISPER_DESKTOP_QA=1 /tmp/exactwhisper-native-insertion --desktop --browser
 ```
 

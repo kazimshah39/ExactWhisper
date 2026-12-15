@@ -4,10 +4,12 @@ import UniformTypeIdentifiers
 
 struct DictionarySettingsView: View {
     @Binding var library: DictionaryLibrary
+    let controller: DictationController
+    @State private var showingSettings = false
     @State private var search = ""
     @State private var editor: ReplacementDraft?
     @State private var preview: DictionaryDocument?
-    @State private var deleting: DictionaryCorrection?
+    @State private var deleting: Deletion?
     @State private var feedback: PageFeedback?
 
     var body: some View {
@@ -27,6 +29,12 @@ struct DictionarySettingsView: View {
                     Button("Export…", action: export)
                 } label: { Image(systemName: "ellipsis.circle") }
                     .accessibilityLabel("Dictionary actions")
+                Button { showingSettings = true } label: {
+                    Label("Dictionary Settings", systemImage: "gearshape").labelStyle(.iconOnly)
+                }
+                .help("Dictionary Settings")
+                .accessibilityIdentifier("dictionary.settings")
+
             }
             if library.corrections.isEmpty {
                 Text("Add a wrong word and what it should be replaced with.").foregroundStyle(.secondary)
@@ -40,14 +48,9 @@ struct DictionarySettingsView: View {
                     List(matches, id: \.from) { entry in
                         HStack {
                             Button { editor = .init(from: entry.from, to: entry.to, previous: entry) } label: {
-                                HStack {
-                                    Text(verbatim: entry.from).foregroundStyle(.secondary)
-                                    Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityHidden(true)
-                                    Text(verbatim: entry.to).fontWeight(.medium)
-                                    Spacer()
-                                }.contentShape(Rectangle())
+                                pair(entry).contentShape(Rectangle())
                             }.buttonStyle(.plain).accessibilityLabel("Edit replacement: \(entry.from) to \(entry.to)")
-                            Button { deleting = entry } label: { Image(systemName: "trash") }
+                            Button { deleting = Deletion(entry: entry) } label: { Image(systemName: "trash") }
                                 .buttonStyle(.borderless).accessibilityLabel("Delete replacement for \(entry.from)")
                         }.padding(.vertical, 3)
                     }.listStyle(.plain)
@@ -66,15 +69,53 @@ struct DictionarySettingsView: View {
                     feedback = .success("Dictionary imported.")
                 }
             }
-            .confirmationDialog("Delete this replacement?", isPresented: Binding(get: { deleting != nil },
-                set: { if !$0 { deleting = nil } }), presenting: deleting) { entry in
-                Button("Delete Replacement", role: .destructive) {
-                    do {
-                        try update { $0.removeCorrection(entry) }
-                        feedback = .success("Replacement deleted.")
-                    } catch { feedback = .error(error.localizedDescription) }
+            .sheet(isPresented: $showingSettings) { settings }
+            .sheet(item: $deleting) { deletion in
+                SettingsReview(title: "Delete this replacement?", detail: "Future dictations won’t replace “\(deletion.entry.from)” with “\(deletion.entry.to)”.",
+                               actionTitle: "Delete Replacement", close: { deleting = nil }) {
+                    try update { $0.removeCorrection(deletion.entry) }
+                    feedback = .success("Replacement deleted.")
                 }
             }
+    }
+
+    private struct Deletion: Identifiable {
+        let entry: DictionaryCorrection
+        var id: String { entry.from }
+    }
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Dictionary Settings").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            LabeledContent("Quick Add to Dictionary") {
+                ShortcutRecorder(key: Binding(get: { controller.settings.quickAddDictionaryKey }, set: { value in
+                    controller.update { $0.quickAddDictionaryKey = value }
+                }), controller: controller)
+                .accessibilityIdentifier("dictionary.quickAddShortcut")
+            }
+            if case let .error(message)? = controller.settingsMessage {
+                Label(message, systemImage: "xmark.octagon").font(.caption).foregroundStyle(.red)
+            }
+            if let problem = controller.problems[DictationController.quickAddDictionaryKeyID] {
+                Text(problem).font(.caption).foregroundStyle(.red)
+            }
+            Text("Press it in any app to add a replacement without opening Settings.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Done") { showingSettings = false }.keyboardShortcut(.cancelAction)
+            }
+        }.padding(22).frame(width: 450)
+    }
+
+    private func pair(_ entry: DictionaryCorrection) -> some View {
+        HStack {
+            Text(verbatim: entry.from).foregroundStyle(.secondary)
+            Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(verbatim: entry.to).fontWeight(.medium)
+            Spacer()
+        }
     }
 
     private func update(_ change: (inout DictionaryLibrary) throws -> Void) throws {
@@ -115,14 +156,15 @@ struct DictionarySettingsView: View {
     }
 }
 
-private struct ReplacementDraft: Identifiable {
+struct ReplacementDraft: Identifiable {
     let id = UUID()
     var from = ""
     var to = ""
     var previous: DictionaryCorrection?
+    var transcript: String?
 }
 
-private struct ReplacementEditor: View {
+struct ReplacementEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var draft: ReplacementDraft
     let save: (String, String) throws -> Void
@@ -131,11 +173,19 @@ private struct ReplacementEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(draft.previous == nil ? "Add Word" : "Edit Word").font(.title2.weight(.semibold))
+            Text(draft.transcript != nil ? "Teach Dictionary" : draft.previous == nil ? "Add Word" : "Edit Word")
+                .font(.title2.weight(.semibold))
+            if let transcript = draft.transcript {
+                Text("Select the misheard word or phrase, then enter what it should say.")
+                    .foregroundStyle(.secondary)
+                TranscriptSelection(text: transcript) { draft.from = $0 }
+                    .frame(height: 105)
+                    .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 5))
+            }
             Grid(alignment: .leading, verticalSpacing: 10) {
                 GridRow {
                     Text("Wrong word")
-                    TextField("What the engine heard", text: $draft.from).focused($focused)
+                    TextField("What the transcript says", text: $draft.from).focused($focused)
                         .accessibilityLabel("Wrong word").accessibilityIdentifier("dictionary.from")
                 }
                 GridRow {
@@ -143,6 +193,10 @@ private struct ReplacementEditor: View {
                     TextField("What it should write", text: $draft.to)
                         .accessibilityLabel("Correct word").accessibilityIdentifier("dictionary.to")
                 }
+            }
+            if draft.transcript != nil {
+                Text("This saves a replacement for future dictations. It doesn’t change this transcript.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let error { Text(verbatim: error).foregroundStyle(.red) }
             HStack {
@@ -155,6 +209,46 @@ private struct ReplacementEditor: View {
                     .disabled([draft.from, draft.to].contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
             }
         }.padding(20).frame(width: 435).task { focused = true }
+    }
+}
+
+private struct TranscriptSelection: NSViewRepresentable {
+    let text: String
+    let select: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(select: select) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        if let view = scroll.documentView as? NSTextView {
+            view.isEditable = false
+            view.isSelectable = true
+            view.isRichText = false
+            view.drawsBackground = false
+            view.textContainerInset = NSSize(width: 7, height: 7)
+            view.font = .systemFont(ofSize: NSFont.systemFontSize)
+            view.string = text
+            view.setAccessibilityLabel("Dictation transcript")
+            view.setAccessibilityIdentifier("dictionary.transcript")
+            view.delegate = context.coordinator
+        }
+        scroll.drawsBackground = false
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) { context.coordinator.select = select }
+
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
+        var select: (String) -> Void
+        init(select: @escaping (String) -> Void) { self.select = select }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let view = notification.object as? NSTextView,
+                  view.selectedRanges.count == 1, let range = Range(view.selectedRange(), in: view.string),
+                  !range.isEmpty else { return }
+            let selected = view.string[range].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !selected.isEmpty { select(selected) }
+        }
     }
 }
 

@@ -31,6 +31,13 @@ enum PluginSpeech {
         return try await invoke(request, executable: executable.path, settings: [:], connection: connection, timeout: .seconds(60))
     }
 
+    /// Only callable with a verified Deepgram executable. The destination is never editable.
+    static func transcribeDeepgram(_ request: EngineRequest, executable: URL, apiKey: String) async throws -> String {
+        let connection = Connection(endpoint: DeepgramSpeech.destination, apiKey: apiKey)
+        return try await invoke(request, executable: executable.path, settings: [:], connection: connection,
+                                errorMessage: DeepgramSpeech.Failure.message(for:), timeout: .seconds(60))
+    }
+
     private static func invoke(_ request: EngineRequest, executable: String, settings: [String: String],
                                connection: Connection? = nil, errorMessage: (@Sendable (String) -> String?)? = nil,
                                timeout: Duration) async throws -> String {
@@ -60,6 +67,116 @@ enum PluginSpeech {
         return try Response.transcript(from: response, errorMessage: errorMessage)
     }
 
+    /// One verified model and one recording. Only the worker task touches the process.
+    struct LocalTake: Sendable {
+        private let audio: AsyncStream<URL>.Continuation
+        private let worker: Task<String, any Error>
+
+        init(timeout: Duration = .seconds(60), prepare: @escaping @Sendable () async throws -> LocalModel) {
+            let (recording, audio) = AsyncStream<URL>.makeStream(bufferingPolicy: .bufferingOldest(1))
+            self.audio = audio
+            worker = Task {
+                let model = try await prepare()
+                try Task.checkCancellation()
+                let text = try await PluginSpeech.runLocalTake(model, recording: recording, timeout: timeout)
+                try Task.checkCancellation()
+                return text
+            }
+        }
+
+        func transcribe(_ url: URL) async throws -> String {
+            try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                audio.yield(url)
+                audio.finish()
+                let text = try await worker.value
+                try Task.checkCancellation()
+                return text
+            } onCancel: {
+                cancel()
+            }
+        }
+
+        func cancel() {
+            worker.cancel()
+            audio.finish()
+        }
+
+        func cancelAndWait() async {
+            cancel()
+            _ = await worker.result
+        }
+    }
+
+    struct LocalModel: Sendable {
+        let executable: URL
+        let model: String
+        let language: String?
+        let modelPath: URL
+    }
+
+    private struct PrepareRequest: Encodable {
+        let version = 2
+        let model: String
+        let language: String?
+        let modelPath: String
+    }
+
+    private struct AudioRequest: Encodable {
+        let version = 2
+        let audioPath: String
+    }
+
+    private struct Ready: Decodable {
+        private enum Keys: String, CodingKey { case version, ready }
+
+        init(from decoder: Decoder) throws {
+            let all = try decoder.container(keyedBy: SpeechJSONKey.self)
+            let fields = try decoder.container(keyedBy: Keys.self)
+            guard Set(all.allKeys.map(\.stringValue)) == ["version", "ready"],
+                  try fields.decode(Int.self, forKey: .version) == 2,
+                  try fields.decode(Bool.self, forKey: .ready) else {
+                throw SpeechRouteError.invalidPluginResponse
+            }
+        }
+    }
+
+    private static func localFrame(_ payload: some Encodable) throws -> Data {
+        var bytes = try JSONEncoder().encode(payload)
+        bytes.append(10)
+        guard bytes.count <= 8_192 else { throw SpeechRouteError.invalidPluginSettings }
+        return bytes
+    }
+
+    private static func runLocalTake(_ model: LocalModel, recording: AsyncStream<URL>, timeout: Duration) async throws -> String {
+        let language = try SpeechRouteSupport.languageTag(model.language)
+        let prepare = try localFrame(PrepareRequest(model: model.model, language: language, modelPath: model.modelPath.path))
+        let clock = ContinuousClock()
+        try Task.checkCancellation()
+        let process = try PluginProcess(executable: model.executable.path, argument: "--prepare-take")
+        do {
+            let response = try await process.exchange(input: prepare, deadline: clock.now.advanced(by: timeout), keepInputOpen: true)
+            guard response.last == 10, !response.dropLast().contains(10),
+                  (try? JSONDecoder().decode(Ready.self, from: response)) != nil else {
+                _ = try Response.transcript(from: response, errorMessage: nil, version: 2)
+                throw SpeechRouteError.invalidPluginResponse
+            }
+            var iterator = recording.makeAsyncIterator()
+            guard let audio = await iterator.next() else { throw CancellationError() }
+            try Task.checkCancellation()
+            try SpeechRouteSupport.withWAV(at: audio) { _, _, _ in }
+            let frame = try localFrame(AudioRequest(audioPath: audio.path))
+            let transcript = try await process.exchange(input: frame, deadline: clock.now.advanced(by: timeout))
+            let text = try Response.transcript(from: transcript, errorMessage: nil, version: 2)
+            await process.close()
+            return text
+        } catch {
+            await process.close()
+            try Task.checkCancellation()
+            throw error
+        }
+    }
+
     private struct PluginFailure: LocalizedError {
         let message: String
         var errorDescription: String? { message }
@@ -84,13 +201,13 @@ enum PluginSpeech {
         let text: String?
         let error: String?
 
-        static func transcript(from wire: Data, errorMessage: ((String) -> String?)?) throws -> String {
+        static func transcript(from wire: Data, errorMessage: ((String) -> String?)?, version: Int = 1) throws -> String {
             guard wire.last == 10, !wire.dropLast().contains(10),
                   let json = String(data: wire.dropLast(), encoding: .utf8),
                   let response = try? JSONDecoder().decode(Self.self, from: Data(json.utf8)) else {
                 throw SpeechRouteError.invalidPluginResponse
             }
-            guard response.version == 1 else { throw SpeechRouteError.unsupportedProtocol }
+            guard response.version == version else { throw SpeechRouteError.unsupportedProtocol }
             if let text = response.text, response.error == nil { return text }
             if let error = response.error, response.text == nil, !error.isEmpty {
                 if let message = errorMessage?(error) { throw PluginFailure(message: message) }
@@ -128,7 +245,7 @@ private final class PluginProcess {
     private var stdout: Int32
     private var stderr: Int32
 
-    init(executable: String) throws {
+    init(executable: String, argument: String? = nil) throws {
         let input = try Self.makePipe()
         defer { Darwin.close(input.read) }
         var inputWriter = input.write
@@ -165,7 +282,10 @@ private final class PluginProcess {
         defer { free(program) }
         guard let locale = strdup("LANG=en_US.UTF-8") else { throw SpeechRouteError.pluginLaunch }
         defer { free(locale) }
-        var argv: [UnsafeMutablePointer<CChar>?] = [program, nil]
+        let option = argument.flatMap { strdup($0) }
+        defer { free(option) }
+        guard argument == nil || option != nil else { throw SpeechRouteError.pluginLaunch }
+        var argv: [UnsafeMutablePointer<CChar>?] = argument == nil ? [program, nil] : [program, option, nil]
         var environment: [UnsafeMutablePointer<CChar>?] = [locale, nil]
         var child: pid_t = 0
         guard posix_spawn(&child, executable, &actions, &attributes, &argv, &environment) == 0 else {
@@ -180,7 +300,7 @@ private final class PluginProcess {
         diagnosticReader = -1
     }
 
-    func exchange(input: Data, deadline: ContinuousClock.Instant) async throws -> Data {
+    func exchange(input: Data, deadline: ContinuousClock.Instant, keepInputOpen: Bool = false) async throws -> Data {
         var sent = 0
         var response = Data()
         var diagnosticsSize = 0
@@ -189,14 +309,15 @@ private final class PluginProcess {
         while true {
             try Task.checkCancellation()
             guard clock.now < deadline else { throw SpeechRouteError.timedOut }
-            if stdin >= 0 {
+            if stdin >= 0, sent < input.count {
                 let count = input.withUnsafeBytes { Darwin.write(stdin, $0.baseAddress! + sent, $0.count - sent) }
                 if count > 0 { sent += count }
                 else if count < 0, errno != EAGAIN, errno != EINTR { throw SpeechRouteError.pluginCommunication }
-                if sent == input.count { Self.close(&stdin) }
+                if sent == input.count, !keepInputOpen { Self.close(&stdin) }
             }
+            let limit = keepInputOpen ? 8_192 : SpeechRouteSupport.maxResponseBytes
             try Self.drain(&stdout, into: &buffer) { bytes in
-                guard response.count + bytes.count <= SpeechRouteSupport.maxResponseBytes else {
+                guard response.count + bytes.count <= limit else {
                     throw SpeechRouteError.outputTooLarge
                 }
                 response.append(contentsOf: bytes)
@@ -206,6 +327,7 @@ private final class PluginProcess {
                 diagnosticsSize += bytes.count
                 guard diagnosticsSize <= 65_536 else { throw SpeechRouteError.outputTooLarge }
             }
+            if keepInputOpen, sent == input.count, response.contains(10) { return response }
             if let success = try exitSuccess() {
                 guard success else { throw SpeechRouteError.pluginFailed }
                 if stdout < 0, stderr < 0, sent == input.count { return response }

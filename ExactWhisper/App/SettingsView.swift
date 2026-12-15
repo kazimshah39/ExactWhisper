@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var page: SectionName = .workflows
     @AppStorage("completedFirstDictation") private var completedFirstDictation = false
     @State private var settingsVisible = true
+    @State private var loggingMode = AppDiagnostics.savedMode
     @State private var readiness = ModelReadiness()
     @State private var pluginStore = PluginStoreState()
 
@@ -49,10 +50,13 @@ struct SettingsView: View {
                 case .dictionary:
                     DictionarySettingsView(library: Binding(get: { controller.settings.dictionary }, set: { library in
                         controller.update { $0.dictionary = library }
-                    }))
+                    }), controller: controller)
                 case .transcribeFile:
                     FileTranscriptionView(job: fileTranscription, controller: controller, readiness: readiness)
-                case .history: DictationHistoryView(history: controller.history)
+                case .history:
+                    DictationHistoryView(history: controller.history) { from, to in
+                        try controller.saveDictionaryCorrection(from, to)
+                    }
                 case .recovery: RecoveryView(controller: controller, readiness: readiness)
                 }
             }
@@ -69,6 +73,7 @@ struct SettingsView: View {
         }
         .onChange(of: controller.settings.shortcuts) { _, _ in permissions.refresh() }
         .onChange(of: controller.settings.pasteLastKey) { _, _ in permissions.refresh() }
+        .onChange(of: controller.settings.quickAddDictionaryKey) { _, _ in permissions.refresh() }
         .onChange(of: controller.lastResult) { _, result in
             if result != nil { completedFirstDictation = true }
         }
@@ -86,21 +91,6 @@ struct SettingsView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 7) {
-                Image("EWaveMark")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 15, height: 15)
-                    .accessibilityHidden(true)
-                Text("ExactWhisper")
-                    .font(.headline)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.9)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 10)
-            .padding(.bottom, 14)
             ForEach(SectionName.allCases) { section in
                 Button {
                     page = section
@@ -120,8 +110,7 @@ struct SettingsView: View {
                 .background(page == section ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 7))
                 .accessibilityAddTraits(page == section ? .isSelected : [])
             }
-            Spacer()
-            Button("Quit ExactWhisper") { NSApp.terminate(nil) }.padding(.horizontal, 10)
+            Spacer(minLength: 0)
         }.padding(12).frame(width: 168).background(.bar)
     }
 
@@ -261,6 +250,30 @@ struct SettingsView: View {
                 Button(permissions.reviewTitle, action: permissions.open)
                     .accessibilityIdentifier("general.permissions")
             }
+            Section("Troubleshooting") {
+                Picker("Debug logging", selection: $loggingMode) {
+                    Text("Off").tag(AppDiagnostics.Mode.off)
+                    Text("Standard").tag(AppDiagnostics.Mode.standard)
+                    Text("Include transcripts").tag(AppDiagnostics.Mode.includeTranscripts)
+                }
+                .accessibilityIdentifier("general.debugLogging")
+                .onChange(of: loggingMode) { _, mode in AppDiagnostics.setMode(mode) }
+                Text(loggingMode == .includeTranscripts
+                     ? "Recent logs include what you dictate or transcribe. Log files stay on this Mac."
+                     : "Logs stay on this Mac and never upload. Turning logging off keeps existing files.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Open Log Folder") {
+                    Task {
+                        let diagnostics = AppDiagnostics.shared
+                        await diagnostics.waitForWrites()
+                        if FileManager.default.fileExists(atPath: diagnostics.directory.path) {
+                            NSWorkspace.shared.open(diagnostics.directory)
+                        } else {
+                            controller.settingsMessage = .info("There are no debug logs yet.")
+                        }
+                    }
+                }.accessibilityIdentifier("general.openLogFolder")
+            }
         }.formStyle(.grouped)
     }
 
@@ -294,15 +307,17 @@ struct LanguagePicker: View {
     var model: OfficialLocalModel? = nil
     var languages: [String]? = nil
     var automaticLabel = "Automatic / System"
+    var deepgram: DeepgramSpeech.Model? = nil
 
     private static let standard = ["en": "en-US", "fr": "fr-FR", "tr": "tr-TR"]
     private var choices: [String] {
-        (languages ?? (model?.languageCodes ?? ["en", "fr", "tr"]).map { Self.standard[$0] ?? $0 })
+        (deepgram?.languageCodes ?? languages ?? (model?.languageCodes ?? ["en", "fr", "tr"]).map { Self.standard[$0] ?? $0 })
             .sorted { label($0).localizedStandardCompare(label($1)) == .orderedAscending }
     }
 
     private func label(_ value: String) -> String {
-        if languages != nil { return Locale.current.localizedString(forIdentifier: value) ?? value }
+        if value.lowercased() == "multi", deepgram != nil { return "Multilingual" }
+        if languages != nil || deepgram != nil { return Locale.current.localizedString(forIdentifier: value) ?? value }
         let code = String(value.prefix { $0 != "-" && $0 != "_" })
         return Locale.current.localizedString(forLanguageCode: code) ?? value
     }
@@ -311,10 +326,11 @@ struct LanguagePicker: View {
         let tags = choices
         Picker("Language", selection: $language) {
             if model?.requiresLanguage != true || language == nil {
-                Text(model?.requiresLanguage == true ? "Choose a language" : automaticLabel).tag(String?.none)
+                Text(model?.requiresLanguage == true ? "Choose a language" : (deepgram?.automaticLabel ?? automaticLabel)).tag(String?.none)
             }
             if let language, !tags.contains(language) {
-                Text(model?.supports(language: language) == false ? "\(label(language)) (not supported)" : label(language))
+                Text(model?.supports(language: language) == false || deepgram?.languageProblem(language) != nil
+                     ? "\(label(language)) (not supported)" : label(language))
                     .tag(Optional(language))
             }
             ForEach(tags, id: \.self) { tag in Text(label(tag)).tag(Optional(tag)) }
@@ -344,79 +360,26 @@ private struct WorkflowEditor: View {
     }
 
     var body: some View {
-        let approval = pendingApproval
-        let hasLocalPlugins = controller.settings.connections.contains { $0.officialPlugin?.isLocal == true }
-        VStack(spacing: 0) {
-            Form {
-                Section("Workflow") {
-                    TextField("Name", text: $shortcut.name)
-                    LabeledContent("Shortcut") { ShortcutRecorder(key: $shortcut.key, controller: controller) }
-                    EnginePicker(title: "Engine", controller: controller, readiness: readiness,
-                                 selection: Binding(get: { shortcut.primary }, set: { if let choice = $0 { shortcut.primary = choice } }),
-                                 availability: .language(shortcut.language))
-                        .accessibilityIdentifier("workflow.primary").onChange(of: shortcut.primary) { _, current in
-                            shortcut.primaryPermission = nil
-                            if shortcut.backup == current { shortcut.backup = nil; shortcut.backupPermission = nil }
-                        }
-                    HStack(spacing: 16) {
-                        Button("Set Up Apple Speech…") { openAppleSetup(for: shortcut.primary) }
-                            .accessibilityIdentifier("workflow.setupAppleSpeech")
-                        Button("Get More Models…") { showPlugins(hasLocalPlugins: hasLocalPlugins) }
-                            .accessibilityIdentifier("workflow.moreModels")
-                    }.buttonStyle(.link)
-                    LanguagePicker(language: $shortcut.language,
-                                   model: controller.engine(for: shortcut.primary)?.officialPlugin?.localModel(shortcut.primary.model))
-                        .accessibilityIdentifier("workflow.language")
-                    if primarySelection.isApple && primaryStatus.isReadyOffline {
-                        ModelStatusLabel(status: primaryStatus, showsLanguage: false)
-                    } else if !canEnable && primaryStatus != .checking && !(primarySelection.isApple && primaryStatus.canDownload) {
-                        ModelSetupStatus(controller: controller, readiness: readiness, selection: primarySelection)
-                    }
-                    if !shortcut.enabled || controller.settings.shortcuts.contains(where: { $0.id == shortcut.id && !$0.enabled }) {
-                        Toggle("Enable workflow", isOn: $shortcut.enabled)
-                            .accessibilityIdentifier("workflow.enable").disabled(!canEnable && !shortcut.enabled)
-                    }
+        if confirmingRemoval {
+            SettingsReview(title: "Remove this workflow?", detail: "Its shortcut will stop working. Saved dictations and recordings won’t be deleted.",
+                           actionTitle: "Remove Workflow", close: { confirmingRemoval = false }) {
+                controller.update { $0.shortcuts.removeAll { $0.id == shortcut.id } }
+                guard !controller.settings.shortcuts.contains(where: { $0.id == shortcut.id }) else {
+                    throw EngineError(controller.settingsMessage?.text ?? "The workflow couldn’t be removed.")
                 }
-                Section {
-                    DisclosureGroup("More Options", isExpanded: $advanced) { advancedOptions }
-                        .accessibilityIdentifier("workflow.advanced")
-                }
-            }.formStyle(.grouped).disabled(verifying)
-            if let message { Text(message).foregroundStyle(.red).padding(.horizontal).padding(.bottom, 4) }
-            if let approval {
-                AudioDestinationNote(destination: approval.destination, scope: "Saving allows this shortcut to send recordings to:")
-                    .accessibilityIdentifier("workflow.uploadNotice")
-                    .padding(.horizontal, 16).padding(.bottom, 10)
+                dismiss()
             }
-            Divider()
-            HStack {
-                if controller.settings.shortcuts.contains(where: { $0.id == shortcut.id }) {
-                    Button("Remove Workflow", role: .destructive) { confirmingRemoval = true }
-                        .confirmationDialog("Remove this workflow?", isPresented: $confirmingRemoval) {
-                            Button("Remove", role: .destructive) {
-                                controller.update { $0.shortcuts.removeAll { $0.id == shortcut.id } }
-                                dismiss()
-                            }
-                        }
-                }
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                if canEnable || !shortcut.enabled || primaryStatus == .checking || verifying {
-                    Button("Save Workflow") { saveWorkflow(approval: approval) }
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(approval == nil ? .defaultAction : nil)
-                        .disabled(shortcut.enabled && primaryStatus == .checking)
-                        .accessibilityIdentifier("workflow.save")
-                } else {
-                    Button("Save Disabled") { save(enabled: false) }
-                }
-            }.padding(14).disabled(verifying)
-        }.frame(width: 555, height: advanced ? 550 : 375).interactiveDismissDisabled(verifying)
+        } else {
+            Group {
+                if advanced { moreOptions } else { editor }
+            }
             .task(id: shortcut.modelSelections) { await readiness.watch(shortcut.modelSelections, controller: controller) }
+            .interactiveDismissDisabled(verifying)
             .sheet(item: $appleSetup) { selection in
                 VStack(spacing: 0) {
                     HStack {
-                        Button("Back to Workflow", systemImage: "chevron.left") { appleSetup = nil }
+                        Button(advanced ? "Back to More Options" : "Back to Workflow", systemImage: "chevron.left") { appleSetup = nil }
+                            .keyboardShortcut(.cancelAction)
                             .accessibilityIdentifier("workflow.backFromAppleSpeech")
                         Spacer()
                     }.padding(16)
@@ -436,6 +399,89 @@ private struct WorkflowEditor: View {
                     }.padding(14)
                 }.frame(width: 750, height: 550)
             }
+        }
+    }
+
+    private var editor: some View {
+        let approval = pendingApproval
+        let hasLocalPlugins = controller.settings.connections.contains { $0.officialPlugin?.isLocal == true }
+        return VStack(spacing: 0) {
+            Form {
+                Section("Workflow") {
+                    TextField("Name", text: $shortcut.name)
+                    LabeledContent("Shortcut") { ShortcutRecorder(key: $shortcut.key, controller: controller) }
+                    EnginePicker(title: "Transcribe with", controller: controller, readiness: readiness,
+                                 selection: Binding(get: { shortcut.primary }, set: { if let choice = $0 { shortcut.primary = choice } }),
+                                 availability: .language(shortcut.language))
+                        .accessibilityIdentifier("workflow.primary").onChange(of: shortcut.primary) { _, current in
+                            shortcut.primaryPermission = nil
+                            if shortcut.backup == current { shortcut.backup = nil; shortcut.backupPermission = nil }
+                        }
+                    HStack(spacing: 16) {
+                        Button("Set Up Apple Speech…") { openAppleSetup(for: shortcut.primary) }
+                            .accessibilityIdentifier("workflow.setupAppleSpeech")
+                        Button("Get More Models…") { showPlugins(hasLocalPlugins: hasLocalPlugins) }
+                            .accessibilityIdentifier("workflow.moreModels")
+                    }.buttonStyle(.link)
+                    LanguagePicker(language: $shortcut.language,
+                                   model: controller.engine(for: shortcut.primary)?.officialPlugin?.localModel(shortcut.primary.model),
+                                   deepgram: controller.engine(for: shortcut.primary)?.deepgramModel(shortcut.primary.model))
+                        .accessibilityIdentifier("workflow.language")
+                    if primarySelection.isApple && primaryStatus.isReadyOffline {
+                        ModelStatusLabel(status: primaryStatus, showsLanguage: false)
+                    } else if !canEnable && primaryStatus != .checking && !(primarySelection.isApple && primaryStatus.canDownload) {
+                        ModelSetupStatus(controller: controller, readiness: readiness, selection: primarySelection)
+                    }
+                    if !shortcut.enabled || controller.settings.shortcuts.contains(where: { $0.id == shortcut.id && !$0.enabled }) {
+                        Toggle("Enable workflow", isOn: $shortcut.enabled)
+                            .accessibilityIdentifier("workflow.enable").disabled(!canEnable && !shortcut.enabled)
+                    }
+                }
+                Section {
+                    Button("More Options…") { advanced = true }
+                        .accessibilityIdentifier("workflow.advanced")
+                }
+            }.formStyle(.grouped).disabled(verifying)
+            if let message { Text(message).foregroundStyle(.red).padding(.horizontal).padding(.bottom, 4) }
+            if let approval {
+                AudioDestinationNote(destination: approval.destination, scope: "Saving allows this shortcut to send recordings to:")
+                    .accessibilityIdentifier("workflow.uploadNotice")
+                    .padding(.horizontal, 16).padding(.bottom, 10)
+            }
+            Divider()
+            HStack {
+                if controller.settings.shortcuts.contains(where: { $0.id == shortcut.id }) {
+                    Button("Remove Workflow…", role: .destructive) { confirmingRemoval = true }
+                }
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                if approval != nil, canEnable {
+                    Button("Save Without Enabling") { save(enabled: false) }
+                }
+                if canEnable || !shortcut.enabled || primaryStatus == .checking || verifying {
+                    Button("Save Workflow") { saveWorkflow(approval: approval) }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(approval == nil ? .defaultAction : nil)
+                        .disabled(shortcut.enabled && primaryStatus == .checking)
+                        .accessibilityIdentifier("workflow.save")
+                } else {
+                    Button("Save Disabled") { save(enabled: false) }
+                }
+            }.padding(14).disabled(verifying)
+        }.frame(width: 555, height: 460)
+    }
+
+    private var moreOptions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("More Options").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader).padding(20)
+            Form { advancedOptions }.formStyle(.grouped)
+            Divider()
+            HStack {
+                Spacer()
+                Button("Back to Workflow", systemImage: "chevron.left") { advanced = false }.keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("workflow.doneOptions")
+            }.padding(16)
+        }.frame(width: 555, height: 460)
     }
 
     private func openAppleSetup(for choice: ModelChoice) {
@@ -479,15 +525,13 @@ private struct WorkflowEditor: View {
                 }
                 if let approval = controller.remoteApproval(for: backup) {
                     AudioDestinationNote(destination: approval.destination, scope: "Backup audio destination:")
-                    Toggle("Allow automatic upload if the first engine fails", isOn: Binding(
+                    Toggle("Allow automatic upload to this destination if transcription fails", isOn: Binding(
                         get: { shortcut.backupPermission == approval },
                         set: { shortcut.backupPermission = $0 ? approval : nil }
                     )).accessibilityIdentifier("workflow.approveBackup")
                 }
             }
-            if pendingApproval != nil, canEnable {
-                Button("Save Without Enabling") { save(enabled: false) }
-            } else if let approval = controller.remoteApproval(for: shortcut.primary), shortcut.primaryPermission == approval {
+            if let approval = controller.remoteApproval(for: shortcut.primary), shortcut.primaryPermission == approval {
                 AudioDestinationNote(destination: approval.destination, scope: "Approved audio destination:")
                 Button("Turn Off Uploads for This Shortcut") {
                     shortcut.primaryPermission = nil
@@ -541,7 +585,8 @@ private func hasShortcutConflict(_ key: ShortcutKey?, id: UUID, settings: AppSet
     func matches(_ other: ShortcutKey?) -> Bool {
         other?.keyCode == key.keyCode && other?.modifiers == key.modifiers
     }
-    return matches(settings.pasteLastKey) || settings.shortcuts.contains { $0.id != id && $0.enabled && matches($0.key) }
+    return matches(settings.pasteLastKey) || matches(settings.quickAddDictionaryKey) ||
+        settings.shortcuts.contains { $0.id != id && $0.enabled && matches($0.key) }
 }
 
 struct AudioDestinationNote: View {

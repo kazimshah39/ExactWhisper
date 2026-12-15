@@ -75,12 +75,22 @@ struct EngineConnection: Identifiable, Codable, Equatable, Sendable {
 
     var displayName: String { officialPlugin?.displayName ?? name }
 
+    var needsDeepgramKey: Bool { officialPlugin == .deepgram && tokenReference == nil }
+
+    func deepgramModel(_ id: String) -> DeepgramSpeech.Model? {
+        officialPlugin == .deepgram ? DeepgramSpeech.Model(rawValue: id) : nil
+    }
+
+    func languageProblem(for model: String, language: String?) -> String? {
+        deepgramModel(model)?.languageProblem(language) ?? officialPlugin?.localModel(model)?.languageProblem(language)
+    }
+
     static let apple = Self(id: UUID(uuidString: "718EA428-8F3C-4A06-A00A-000000000001")!, name: "Apple Speech", kind: .apple)
 
     var destination: String? {
         switch kind {
         case .api, .connector: endpoint
-        case .plugin: manifest?.destination
+        case .plugin: officialPlugin?.destination ?? manifest?.destination
         case .apple: nil
         }
     }
@@ -99,7 +109,7 @@ struct EngineConnection: Identifiable, Codable, Equatable, Sendable {
         case (.apple, "speech"): "Standard"
         case (.apple, "dictation"): "Extended Languages"
         case (.plugin, "codex-dictation") where ExperimentalCodexPlugin.matches(manifest): "ChatGPT (experimental)"
-        case (.plugin, _): officialPlugin?.localModel(model)?.displayName ?? model
+        case (.plugin, _): officialPlugin?.modelName(model) ?? model
         default: model
         }
     }
@@ -212,6 +222,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     var shortcuts: [DictationShortcut] = [.initial]
     var connections: [EngineConnection] = []
     var pasteLastKey: ShortcutKey? = nil
+    var quickAddDictionaryKey: ShortcutKey? = nil
     var recoveryPreferences: RecoveryPreferences? = nil
     var dictionary = DictionaryLibrary()
     // Existing profiles without this preference use the default.

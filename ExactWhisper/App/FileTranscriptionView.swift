@@ -39,14 +39,15 @@ struct FileTranscriptionView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     source
                     VStack(alignment: .leading, spacing: 10) {
-                        EnginePicker(title: "Engine", controller: controller, readiness: readiness,
+                        EnginePicker(title: "Transcribe with", controller: controller, readiness: readiness,
                                      selection: Binding(get: { job.engine }, set: { if let engine = $0 { job.engine = engine } }),
                                      availability: .language(job.language))
                             .accessibilityIdentifier("file.engine")
                         LanguagePicker(language: $job.language,
                                        model: connection?.officialPlugin?.localModel(job.engine.model),
                                        languages: selection.isApple && !appleLanguages.isEmpty ? appleLanguages : nil,
-                                       automaticLabel: selection.isApple ? "System Language" : "Automatic")
+                                       automaticLabel: selection.isApple ? "System Language" : "Automatic",
+                                       deepgram: connection?.deepgramModel(job.engine.model))
                             .accessibilityIdentifier("file.language")
                         if job.input != nil && !status.allowsWorkflowEnablement {
                             if status.canDownload {
@@ -78,8 +79,12 @@ struct FileTranscriptionView: View {
         .fileExporter(isPresented: $exporting, document: export, contentType: .plainText,
                       defaultFilename: job.input?.url.deletingPathExtension().lastPathComponent) { result in
             switch result {
-            case .success: job.message = .success("Transcript saved.")
-            case .failure: job.message = .error("Couldn’t save the transcript. Try a different location.")
+            case .success:
+                AppDiagnostics.log(.file, "export.finished")
+                job.message = .success("Transcript saved.")
+            case let .failure(error):
+                AppDiagnostics.log(.file, "export.failed", AppDiagnostics.failure(error))
+                job.message = .error("Couldn’t save the transcript. Try a different location.")
             }
             export = nil
         }

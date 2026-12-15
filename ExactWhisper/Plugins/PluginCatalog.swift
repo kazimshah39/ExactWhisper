@@ -67,8 +67,8 @@ struct PluginCatalogEntry: Decodable, Identifiable, Sendable {
         }
         _ = try Self.systemVersion(version)
         if let officialPlugin {
-            guard destination == nil,
-                  !officialPlugin.isLocal || models.allSatisfy({ officialPlugin.localModel($0) != nil }) else {
+            guard destination == officialPlugin.destination,
+                  officialPlugin == .compatible || models.allSatisfy({ officialPlugin.modelName($0) != nil }) else {
                 throw PluginCatalog.invalidCatalog
             }
         }
@@ -105,7 +105,7 @@ struct PluginCatalogEntry: Decodable, Identifiable, Sendable {
         return try JSONDecoder().decode(PluginManifest.self, from: JSONSerialization.data(withJSONObject: fields))
     }
 
-    private static func systemVersion(_ value: String) throws -> (Int, Int, Int) {
+    static func systemVersion(_ value: String) throws -> (Int, Int, Int) {
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3, parts.allSatisfy({ (1...4).contains($0.utf8.count) }),
               let a = Int(parts[0]), let b = Int(parts[1]), let c = Int(parts[2]), "\(a).\(b).\(c)" == value,
@@ -169,12 +169,17 @@ struct PluginCatalog: Sendable {
         struct Feed: Decodable {
             let schemaVersion: Int
             let plugins: [PluginCatalogEntry]
+            // Older app versions ignore this field and keep their existing Discover listings.
+            let hostPlugins: [PluginCatalogEntry]?
         }
         let feed = try JSONDecoder().decode(Feed.self, from: data)
-        guard feed.schemaVersion == 1, feed.plugins.count <= 100,
-              Set(feed.plugins.map(\.id)).count == feed.plugins.count else { throw invalidCatalog }
-        for entry in feed.plugins { try entry.validate() }
-        return feed.plugins
+        let hostPlugins = feed.hostPlugins ?? []
+        let all = feed.plugins + hostPlugins
+        guard feed.schemaVersion == 1, all.count <= 100,
+              Set(all.map(\.id)).count == all.count else { throw invalidCatalog }
+        let supported = feed.plugins + hostPlugins.filter { $0.officialPlugin == .deepgram }
+        for entry in supported { try entry.validate() }
+        return supported
     }
 
     func verifiedArtifact(for entry: PluginCatalogEntry, onStatus: PluginInstallStatus.Update? = nil) async throws -> Data {

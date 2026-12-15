@@ -58,7 +58,7 @@ extension SpeechRoutesChecks {
         let entry = catalog[index]
         precondition(entry.models == models.map(\.rawValue))
         let officialNames: [OfficialPlugin: String] = [
-            .cohere: "Cohere Transcribe (Local)", .parakeet: "Parakeet", .compatible: "OpenAI Compatible"
+            .cohere: "Cohere Transcribe (Local)", .parakeet: "Parakeet", .compatible: "OpenAI Compatible", .deepgram: "Deepgram"
         ]
         for listing in catalog {
             if let plugin = listing.officialPlugin {

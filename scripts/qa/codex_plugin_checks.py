@@ -134,6 +134,8 @@ def main():
         assert manifest['destination'] in tree and 'workflow.backup' not in tree and 'More Options' in tree
         qa.tool('perform', qa.ID, 'workflow.advanced')
         qa.wait(lambda: 'workflow.backup' in ui.dump(), 'More Options did not show backup settings')
+        qa.tool('perform', qa.ID, 'workflow.doneOptions')
+        qa.wait(lambda: action in ui.dump(), 'Back to Workflow did not restore Save')
         start = time.time()
         qa.tool('perform', qa.ID, action)
         expected = {'route': route, 'destination': manifest['destination']}

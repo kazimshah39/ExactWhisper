@@ -101,6 +101,10 @@ def requests(after=0):
 def key(code=19, hold=260):
     now = time.time()
     tool('key', code, FLAGS, hold)
+    # NativeQA's synthetic key pair carries these flags on both events.
+    # Restore neutral key state for the next action.
+    tool('modifier', 59, 0)
+    tool('modifier', 58, 0)
     return now
 
 
@@ -147,10 +151,18 @@ def check_background():
     fixed = event('result', key())
     assert fixed['inserted'] and 'Fixed Reply Sample' in fixed['route']
     assert text() == original + fixed['text']
-    start = key(20)
-    assert event('repeat', start)['inserted']
+    start = time.time()
+    tool('down', 20, FLAGS)
+    try:
+        assert event('repeat', start)['inserted']
+        assert text() == original + fixed['text'] * 2
+        tool('repeatKey', 20, FLAGS)
+    finally:
+        tool('up', 20, FLAGS)
+        tool('modifier', 59, 0)
+        tool('modifier', 58, 0)
     assert text() == original + fixed['text'] * 2
-    assert not any(e['event'] in ('recording', 'result') for e in events(start))
+    assert [e['event'] for e in events(start)] == ['repeat']
     activate(TEXT)
     started = key(18)
     apple = event('result', started)
@@ -159,7 +171,8 @@ def check_background():
     reopen()
     wait(lambda: running() == first and 'Settings' in tool('windows', ID), 'Reopen did not restore same process')
     wait(lambda: 'AXDockItem | ExactWhisper QA' in tool('dump', 'com.apple.dock', 4), 'QA Dock item did not return')
-    tool('perform', ID, 'Quit ExactWhisper', check=False)
+    activate(ID)
+    tool('key', 12, 1048576)  # Command–Q uses the app menu, not the Settings sidebar.
     wait(lambda: not running(), 'Quit did not stop QA app')
     launch('--no-auto-paste')
     original = text()
@@ -329,6 +342,95 @@ def check_fallback(endpoint):
     print('Changing focus during automatic fallback held the result and left the original field unchanged.', flush=True)
 
 
+def check_slow_retry(endpoint):
+    def retries_for(start):
+        return [e for e in events(start) if e['event'] == 'retry']
+
+    def wait_for_offer(start):
+        offer = wait(lambda: next((e for e in events(start) if e.get('title') == 'Still transcribing…'), None),
+                     'Retry offer did not appear')
+        processing = next(e for e in events(start) if e.get('title') == 'Transcribing…')
+        assert 4.8 <= offer['at'] - processing['at'] < 6.5, (offer, processing)
+        wait(lambda: 'Retry Now' in tool('dump', ID, 14, check=False), 'Missing Retry Now button')
+
+    def require_attempts(start, *routes):
+        received = requests(start)
+        assert [r['route'] for r in received] == list(routes), received
+        assert len({r['audioSHA256'] for r in received}) == 1, received
+
+    # A normal take stays compact. A slow take can finish without a second request.
+    configuration(untouched={'delay': 6, 'text': 'Original result'}, fast={'text': 'Fast result'})
+    launch('--primary-endpoint', endpoint + '/fast')
+    start = key()
+    assert event('result', start)['inserted'] and not retries_for(start)
+    assert not any(e.get('title') == 'Still transcribing…' for e in events(start))
+    launch('--primary-endpoint', endpoint + '/untouched')
+    start = key()
+    wait_for_offer(start)
+    assert event('result', start)['text'] == 'Original result'
+    require_attempts(start, 'untouched')
+    assert not retries_for(start)
+
+    # Click the actual nonactivating control, not just the accessibility action.
+    configuration(slow=[{'delay': 8, 'text': 'Stale result'}, {'delay': 5.5, 'text': 'Retried result'}])
+    launch('--primary-endpoint', endpoint + '/slow')
+    original = text()
+    start = key()
+    wait_for_offer(start)
+    tool('click', ID, 'dictation.retry')
+    assert tool('front') == TEXT
+    retry = event('retry', start)
+    assert retry['at'] - start < 8, retry
+    result = event('result', start)
+    assert result['inserted'] and text() == original + 'Retried result', (result, text())
+    assert len([e for e in events(start) if e.get('title') == 'Still transcribing…']) == 1
+    assert len(retries_for(start)) == 1
+    require_attempts(start, 'slow', 'slow')
+    no_working_wav()
+
+    # A prior click is not “forgiven” along with the Retry Now click.
+    configuration(moved=[{'delay': 8}, {'text': 'Held result'}])
+    launch('--primary-endpoint', endpoint + '/moved')
+    original = text()
+    start = key()
+    wait_for_offer(start)
+    other = open_disposable_document()
+    try:
+        tool('click', ID, 'dictation.retry')
+        result = event('result', start)
+        assert not result['inserted'] and not text() and result['text'] == 'Held result', result
+        require_attempts(start, 'moved', 'moved')
+    finally:
+        tool('close', TEXT, other.name, check=False)
+        other.unlink(missing_ok=True)
+    wait(lambda: text() == original, 'The original target text changed after switching documents')
+
+    configuration(primary=[{'delay': 12}, {'status': 503}], backup={'text': 'Backup result'},
+                  failed=[{'delay': 12}, {'status': 503}], cancelled={'delay': 12})
+    launch('--primary-endpoint', endpoint + '/primary', '--backup', 'api', '--backup-endpoint', endpoint + '/backup')
+    start = key()
+    wait_for_offer(start)
+    tool('perform', ID, 'dictation.retry')
+    assert event('result', start)['text'] == 'Backup result'
+    require_attempts(start, 'primary', 'primary', 'backup')
+    launch('--primary-endpoint', endpoint + '/cancelled')
+    start = key()
+    wait_for_offer(start)
+    tool('perform', ID, 'Cancel')
+    event('cancelled', start)
+    assert not takes() and not retries_for(start)
+    require_attempts(start, 'cancelled')
+    launch('--primary-endpoint', endpoint + '/failed')
+    start = key()
+    wait_for_offer(start)
+    tool('perform', ID, 'dictation.retry')
+    event('saved', start)
+    require_attempts(start, 'failed', 'failed')
+    assert len(takes()) == 1
+    no_working_wav()
+    print('Slow retry: five-second offer, no automatic retry, same WAV once, original-target paste, late-result rejection, cancel, backup and Recovery passed.', flush=True)
+
+
 def main():
     require_desktop()
     focused = sys.argv[1:] == ['--quiet-stop']
@@ -349,6 +451,8 @@ def main():
                 check_quick_toggle(endpoint)
                 check_quiet_empty(endpoint)
                 print('Empty dictation finished quietly with no fallback, no paste and Paste Last preserved.', flush=True)
+            elif sys.argv[1:] == ['--slow-retry']:
+                check_slow_retry(endpoint)
             else:
                 check_background()
                 check_recovery(endpoint)

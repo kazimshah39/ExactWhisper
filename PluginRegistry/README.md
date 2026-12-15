@@ -10,6 +10,10 @@ Submit source to the **main ExactWhisper repository**, not a binary or a separat
 
 Reviewers check source and dependencies, licensing, exact audio destination and retention, authorized provider access, credentials, and a reproducible build. Review consent, failure handling and the protocol limits. A merged PR is not a release.
 
+## Plugin icons
+
+The app supplies the icons. Community and manually installed plugins use the app’s default plug-in or network symbol unless the host has a dedicated mark for that plugin. Do not put icon files or icon URLs in the manifest or release package. If a plugin needs a custom mark, include its source and license in the PR and follow the [host icon checklist](../DESIGN.md#adding-a-plugin-icon). Publishing a plugin alone does not change its icon.
+
 ## Maintainer release
 
 A maintainer runs one command on the trusted Apple Silicon release Mac after review. It needs Xcode, Python 3, `gh` signed in with repo write access, the Developer ID Application identity, and a `notarytool` Keychain profile. It publishes to GitHub and Discover; it does not install anything or run on merge.
@@ -20,7 +24,7 @@ python3 -I scripts/plugin_catalog.py release <plugin-uuid> <version> \
   --identity '<Developer ID Application identity>' --notary-profile '<keychain profile>'
 ```
 
-The command builds and runs the loopback test for **OpenAI Compatible**. For a community plugin or any other plugin without a built-in recipe, build and test the standalone executable from the exact reviewed commit on public `main` in a separate environment without signing or GitHub credentials. Check `otool -L` for system-only libraries. Add `--binary /absolute/path/to/reviewed-executable` to the command above. The release Mac does not run contributor build scripts.
+The command builds and runs the loopback tests for **OpenAI Compatible** and **Deepgram**. For a community plugin or any other plugin without a built-in recipe, build and test the standalone executable from the exact reviewed commit on public `main` in a separate environment without signing or GitHub credentials. Check `otool -L` for system-only libraries. Add `--binary /absolute/path/to/reviewed-executable` to the command above. The release Mac does not run contributor build scripts.
 
 The command checks the binary, signs and notarizes it, and publishes a `plugin-<uuid>-v<version>` release in the main repo without marking it **Latest**. It checks the anonymously downloaded bytes and notarization before changing that plugin’s entry in Discover. The other listings stay in place. A rerun with the same version and commit can finish an interrupted release without replacing its asset. If bytes or metadata must change after publication, release a new version.
 
@@ -30,9 +34,15 @@ For updates, keep the same plugin UUID and increase the version. Discover offers
 
 ## Official plugins
 
-[Parakeet](plugins/parakeet/), [Cohere Transcribe (Local)](plugins/cohere-local/) and [OpenAI Compatible](plugins/openai-compatible/) are released by the same maintainer process. Official plugin titles identify the engine family, not a downloaded model. The signed host reserves their IDs and supplies consistent titles; authors cannot claim Official status by editing metadata. The local plugins use reviewed model-data lists included in the signed app, one per model ID. Installing a plugin does not fetch a model. The signed executable must support every model ID in its catalog entry. Changing the pinned files or introducing a new official model ID needs a new host build. Publish a catalog entry with additional model IDs only after the corresponding signed, notarized executable is available. Do not ship helper executables, downloaded runtimes, archives or extra libraries.
+[Parakeet](plugins/parakeet/), [Cohere Transcribe (Local)](plugins/cohere-local/), [OpenAI Compatible](plugins/openai-compatible/), and [Deepgram](plugins/deepgram/) use the same maintainer process. Deepgram requires host support for its key setup before its first public release.
 
-OpenAI Compatible’s `destination: null` is a registry placeholder: Discover displays **Configurable server**, not **On-device**. The host records the actual transcription endpoint and workflow approval at setup. The private request extension is limited to this catalog-installed executable; it does not change what manually installed or community plugins receive.
+Official plugin titles identify the engine family, not a downloaded model. The signed host reserves their IDs and supplies consistent titles; authors cannot claim Official status by editing metadata. The local plugins use reviewed model-data lists included in the signed app, one per model ID. Installing a plugin does not fetch a model. The signed executable must support every model ID in its catalog entry. Changing the pinned files or introducing a new official model ID needs a new host build. Publish a catalog entry with additional model IDs only after the corresponding signed, notarized executable is available. Do not ship helper executables, downloaded runtimes, archives or extra libraries.
+
+Official local live dictation uses the private `--prepare-take` mode starting with Parakeet 1.2.0 and Cohere Transcribe (Local) 1.3.0. The signed host verifies the executable and model files first. It sends a bounded JSON line with `version: 2`, `model`, `modelPath` and optional `language`, but no audio path. The executable loads the model and replies `{"version":2,"ready":true}`. Only after the host finishes the WAV does it send `{"version":2,"audioPath":"/absolute/take.wav"}` and close stdin. The worker replies once with v2 `text` or `error` and exits. Each frame ends in LF. The host bounds loading and transcription separately and kills/reaps on cancellation. This mode is not available to manual or community plugins. File transcription, Recovery and fallback use the regular executable interface. Publish the paired local binaries at the specified versions before announcing preload support.
+
+Deepgram’s catalog destination must be `https://api.deepgram.com/v1/listen`. Its Keychain key is sent over private stdin to the verified first-party executable only for an approved transcription. No setup action sends audio. Nova-3 and Nova-2 use the prerecorded API.
+
+OpenAI Compatible’s `destination: null` is a registry placeholder: Discover displays **Configurable server**, not **On-device**. The host records the actual transcription endpoint and workflow approval at setup. The key and endpoint are passed only to the verified OpenAI Compatible executable. The private request extension used by these two official connectors does not change what manually installed or community plugins receive.
 
 ## Experimental plugin
 
@@ -40,4 +50,4 @@ OpenAI Compatible’s `destination: null` is a registry placeholder: Discover di
 
 ## Public catalog
 
-Discover reads [`full-models/catalog-v1.json`](https://raw.githubusercontent.com/kazimshah39/exactwhisper/main/PluginRegistry/full-models/catalog-v1.json). It downloads signed executables from the [same repository’s GitHub Releases](https://github.com/kazimshah39/exactwhisper/releases), and checks size, SHA-256, signing team, and binary identifier before installing. The older catalog is not updated by this command. Manual installation stays separate. App installers follow the [Mac app release guide](../docs/app-release.md).
+Discover reads [`full-models/catalog-v1.json`](https://raw.githubusercontent.com/kazimshah39/ExactWhisper/main/PluginRegistry/full-models/catalog-v1.json). It downloads signed executables from the [same repository’s GitHub Releases](https://github.com/kazimshah39/ExactWhisper/releases), and checks size, SHA-256, signing team, and binary identifier before installing. The older catalog is not updated by this command. Manual installation stays separate. App installers follow the [Mac app release guide](../docs/app-release.md).

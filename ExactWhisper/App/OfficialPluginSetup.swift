@@ -6,6 +6,13 @@ struct OfficialModelSetup: View {
     let readiness: ModelReadiness
     let tint: Color
     @State private var removal: ModelReadiness.Selection?
+    @State private var languageDetails: LanguageDetails?
+
+    private struct LanguageDetails: Identifiable {
+        let title: String
+        let codes: [String]
+        var id: String { title }
+    }
 
     private var models: [OfficialLocalModel] {
         guard let plugin = connection.officialPlugin else { return [] }
@@ -32,10 +39,24 @@ struct OfficialModelSetup: View {
                 if model != models.first { Divider() }
                 modelRow(model)
             }
-            if let sharedLanguages { languageList(sharedLanguages) }
+            if let sharedLanguages { languageButton(sharedLanguages) }
         }
         .task(id: selections) { await readiness.watch(selections, controller: controller) }
         .sheet(item: $removal, content: removalReview)
+        .sheet(item: $languageDetails) { details in
+            let names = details.codes.map { Locale.current.localizedString(forLanguageCode: $0) ?? $0 }
+                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Supported languages").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(details.title).foregroundStyle(.secondary)
+                List(Array(names.enumerated()), id: \.offset) { _, name in Text(name) }
+                    .listStyle(.plain)
+                HStack {
+                    Spacer()
+                    Button("Done") { languageDetails = nil }.keyboardShortcut(.cancelAction)
+                }
+            }.padding(22).frame(width: 420, height: 390)
+        }
     }
 
     private func modelRow(_ model: OfficialLocalModel) -> some View {
@@ -67,16 +88,16 @@ struct OfficialModelSetup: View {
             if model.requiresLanguage {
                 Text("Choose a language in the workflow.").font(.caption).foregroundStyle(.secondary)
             }
-            if sharedLanguages == nil { languageList(model.languageCodes) }
+            if sharedLanguages == nil { languageButton(model.languageCodes, model: model.displayName) }
         }.accessibilityElement(children: .contain).accessibilityIdentifier("officialModel.row.\(model.rawValue)")
     }
 
-    private func languageList(_ codes: [String]) -> some View {
-        DisclosureGroup("Supported languages (\(codes.count))") {
-            Text(codes.map { Locale.current.localizedString(forLanguageCode: $0) ?? $0 }
-                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }.formatted(.list(type: .and)))
-                .font(.callout).foregroundStyle(.secondary).padding(.vertical, 4)
-        }.font(.callout)
+    private func languageButton(_ codes: [String], model: String? = nil) -> some View {
+        Button("Supported languages (\(codes.count))…") {
+            languageDetails = .init(title: model ?? connection.displayName, codes: codes)
+        }
+        .buttonStyle(.link)
+        .accessibilityIdentifier("officialModel.languages")
     }
 
     private func removalReview(_ selection: ModelReadiness.Selection) -> some View {

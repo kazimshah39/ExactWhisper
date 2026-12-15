@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local OpenAI-compatible QA fixture; never sends audio off the Mac."""
 import argparse
+import hashlib
 import json
 import threading
 import time
@@ -15,6 +16,7 @@ def main():
     args = parser.parse_args()
     args.directory.mkdir(parents=True, exist_ok=True)
     lock = threading.Lock()
+    received = {}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -35,8 +37,15 @@ def main():
                     'model': b'name="model"' in payload,
                     'hasVocabulary': any(k in payload for k in (b'name="prompt"', b'name="vocabulary"', b'QA_PRIVATE_TERM')),
                     'bearer': self.headers.get('Authorization') == 'Bearer qa-test-token'}
+            # Strip the per-request multipart boundary to compare the submitted audio.
+            _, marker, audio = payload.partition(b'Content-Type: audio/wav\r\n\r\n')
+            if marker:
+                data['audioSHA256'] = hashlib.sha256(audio.rsplit(b'\r\n--', 1)[0]).hexdigest()
             with lock, (args.directory / 'requests.jsonl').open('a') as log:
+                data['attempt'] = received[name] = received.get(name, 0) + 1
                 log.write(json.dumps(data) + '\n')
+            if isinstance(route, list):
+                route = route[min(data['attempt'] - 1, len(route) - 1)]
             if route.get('delay'):
                 time.sleep(route['delay'])
             if route.get('disconnect'):

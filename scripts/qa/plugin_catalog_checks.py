@@ -78,7 +78,7 @@ def main():
             engine.press('catalog.retry')
             detail = f"catalog.detail.{entry['id'].upper()}"
             install = f"catalog.install.{entry['id'].upper()}"
-            page = engine.see(detail, SAMPLE, 'By ExactWhisper sample')
+            page = engine.see(detail, SAMPLE, 'ExactWhisper sample')
             assert 'Future macOS' not in page
             (OUT / 'discover.ax.txt').write_text(page)
             engine.press(detail)
@@ -114,10 +114,16 @@ def main():
             started = time.time()
             engine.press(install)
             engine.see('plugins.detail.title', f'Settings for {SAMPLE}', f"Catalog · {entry['version']}")
+            engine.see('Back to Installed')
             engine.press('plugins.detail.back')
-            engine.see('catalog.search', detail)
             persisted = engine.settings()
             plugin = persisted['connections'][0]
+            installed_detail = f"plugins.detail.{plugin['id'].upper()}"
+            engine.see('Installed Plugins', installed_detail)
+            qa.tool('click', qa.ID, 'plugins.tab.discover')
+            assert detail not in engine.see('All Available Plugins Installed', 'catalog.openInstalled')
+            engine.press('catalog.openInstalled')
+            engine.see('Installed Plugins', installed_detail)
             binary = Path(plugin['manifest']['executable'])
             assert binary == catalog / plugin['id'].lower() / 'plugin' and binary.read_bytes() == payload
             assert persisted['shortcuts'][0]['primary'] == settings['shortcuts'][0]['primary']
@@ -146,9 +152,10 @@ def main():
             qa.activate(qa.ID)
             state['response'] = 'offline'
             engine.press('settings.section.plugins')
+            engine.see('Installed Plugins', installed_detail)
+            qa.tool('click', qa.ID, 'plugins.tab.discover')
             engine.see('The plugin catalog is unavailable.')
             qa.tool('click', qa.ID, 'plugins.tab.installed')
-            installed_detail = f"plugins.detail.{plugin['id'].upper()}"
             engine.see('Installed Plugins', installed_detail)
             engine.press(installed_detail)
             engine.see('plugins.detail.title', f'Settings for {SAMPLE}')

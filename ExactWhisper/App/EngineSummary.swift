@@ -30,8 +30,10 @@ struct WorkflowModelWarning: View {
 struct AppleSpeechLanguageReservations: View {
     let controller: DictationController
     let readiness: ModelReadiness
-    @State private var expanded = false
+    @State private var showingLanguages = false
     @State private var release: Language?
+    @State private var releasing = false
+    @State private var releaseError: String?
 
     private struct Language: Identifiable {
         let id: String
@@ -39,15 +41,28 @@ struct AppleSpeechLanguageReservations: View {
     }
 
     var body: some View {
-        DisclosureGroup("More Options", isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Apple Speech languages").fontWeight(.medium)
-                Text("macOS decides when to reclaim storage after you release a language.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if readiness.reservedAppleLanguages.isEmpty {
-                    Text("No languages reserved.").font(.caption).foregroundStyle(.secondary)
+        Button("Manage Languages…") { showingLanguages = true }
+            .accessibilityIdentifier("plugins.appleSpeech.moreOptions")
+            .sheet(isPresented: $showingLanguages) {
+                Group {
+                    if let language = release { releaseReview(language) }
+                    else { languageSheet }
                 }
-                ForEach(languages) { language in
+                .interactiveDismissDisabled(releasing)
+                .task { await readiness.watchAppleLanguages() }
+            }
+    }
+
+    private var languageSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Apple Speech languages").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Text("macOS decides when to reclaim storage after you release a language.")
+                .font(.callout).foregroundStyle(.secondary)
+            if languages.isEmpty {
+                Text("No languages reserved.").foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            } else {
+                List(languages) { language in
                     HStack {
                         Text(language.name)
                         Spacer()
@@ -56,33 +71,42 @@ struct AppleSpeechLanguageReservations: View {
                             .accessibilityIdentifier("plugins.appleSpeech.release.\(language.id)")
                             .disabled(!canRelease(language))
                     }
-                }
-            }.padding(.vertical, 6)
-        }
-        .accessibilityIdentifier("plugins.appleSpeech.moreOptions")
-        .task(id: expanded) {
-            if expanded { await readiness.watchAppleLanguages() }
-        }
-        .sheet(item: $release) { language in
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Release \(language.name)?").font(.title2.weight(.semibold))
-                Text("This releases ExactWhisper’s reservation for this Apple Speech language. Workflows keep their settings, but may need to download the language again.")
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Spacer()
-                    Button("Cancel", role: .cancel) { release = nil }.keyboardShortcut(.cancelAction)
-                    Button("Release Language", role: .destructive) {
-                        release = nil
-                        Task {
-                            do { try await readiness.releaseAppleLanguage(language.id, controller: controller) }
-                            catch { controller.settingsMessage = .error(error.localizedDescription) }
-                        }
+                }.listStyle(.plain)
+            }
+            HStack {
+                Spacer()
+                Button("Done") { showingLanguages = false }.keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("plugins.appleSpeech.doneLanguages")
+            }
+        }.padding(22).frame(width: 460, height: 350)
+    }
+
+    private func releaseReview(_ language: Language) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Release \(language.name)?").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Text("This releases ExactWhisper’s reservation for this Apple Speech language. Workflows keep their settings, but may need to download the language again.")
+                .fixedSize(horizontal: false, vertical: true)
+            if let releaseError { Label(releaseError, systemImage: "xmark.octagon").foregroundStyle(.red) }
+            if releasing { ProgressView("Releasing language…").controlSize(.small) }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { release = nil; releaseError = nil }.keyboardShortcut(.cancelAction)
+                    .disabled(releasing)
+                Button("Release Language", role: .destructive) {
+                    releaseError = nil
+                    releasing = true
+                    Task {
+                        defer { releasing = false }
+                        do {
+                            try await readiness.releaseAppleLanguage(language.id, controller: controller)
+                            release = nil
+                        } catch { releaseError = error.localizedDescription }
                     }
-                    .disabled(!canRelease(language))
-                    .accessibilityIdentifier("plugins.appleSpeech.confirmRelease")
                 }
-            }.padding(22).frame(width: 440)
-        }
+                .disabled(releasing || !canRelease(language))
+                .accessibilityIdentifier("plugins.appleSpeech.confirmRelease")
+            }
+        }.padding(22).frame(width: 460)
     }
 
     private var languages: [Language] {

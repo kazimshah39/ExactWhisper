@@ -4,6 +4,12 @@ import SwiftUI
 @main @MainActor
 enum ExactWhisperApp {
     static func main() {
+        AppDiagnostics.log(.app, "launch", [
+            "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
+            "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown",
+            "macOS": ProcessInfo.processInfo.operatingSystemVersionString,
+            "pid": String(ProcessInfo.processInfo.processIdentifier), "logging": AppDiagnostics.savedMode.rawValue
+        ])
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -19,15 +25,23 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private lazy var permissions = PermissionsSetup(controller: controller)
     private var settingsWindow: NSWindow?
     private let indicator = DictationIndicator()
+    private let quickAdd = DictionaryQuickAdd()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenu()
-        controller.onNotice = { [weak self] notice in self?.indicator.show(notice, controller: self?.controller) }
+        controller.onNotice = { [weak self] notice in
+            guard let self else { return }
+            if notice?.canCancel == true { self.quickAdd.hide() }
+            self.indicator.show(notice, controller: self.controller)
+        }
+        controller.onQuickAddDictionary = { [weak self] in self?.toggleQuickAdd() }
+        controller.onDismissQuickAddDictionary = { [weak self] in self?.quickAdd.hide() }
         showSettings()
         permissions.offerIfNeeded()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        AppDiagnostics.log(.app, "activated")
         permissions.refresh()
         controller.history.refresh()
     }
@@ -39,7 +53,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        AppDiagnostics.log(.app, "quit.completed")
+        AppDiagnostics.shared.flush()
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        AppDiagnostics.log(.app, "quit.requested", ["dictationBusy": String(controller.busy),
+                                                   "fileBusy": String(fileTranscription.phase != nil)])
         guard controller.busy || fileTranscription.phase != nil else { return .terminateNow }
         controller.stop()
         fileTranscription.cancel()
@@ -57,11 +78,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         DispatchQueue.main.async { [weak self] in
             guard let self, self.settingsWindow?.isVisible != true else { return }
             _ = NSApp.setActivationPolicy(.accessory)
+            AppDiagnostics.log(.app, "settings.closed", ["activationPolicy": String(NSApp.activationPolicy().rawValue)])
             self.controller.event("settingsClosed", ["policy": NSApp.activationPolicy().rawValue])
         }
     }
 
+    private func toggleQuickAdd() {
+        guard settingsWindow?.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+        quickAdd.toggle { [controller] from, to in
+            try controller.saveDictionaryCorrection(from, to)
+        }
+    }
+
     private func showSettings() {
+        quickAdd.hide()
         let isFirstShow = settingsWindow == nil
         let launchScreen = isFirstShow ? NSScreen.main : nil
         let window = settingsWindow ?? makeSettingsWindow()
@@ -77,6 +107,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         window.makeKeyAndOrderFront(nil)
         controller.refreshRecovery()
+        AppDiagnostics.log(.app, "settings.opened", ["firstShow": String(isFirstShow)])
         controller.event("settingsOpened", ["policy": NSApp.activationPolicy().rawValue, "pid": ProcessInfo.processInfo.processIdentifier])
     }
 
@@ -88,7 +119,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             fileTranscription: fileTranscription).frame(minWidth: minimum.width, minHeight: minimum.height))
         host.sizingOptions = [.minSize]
         window.contentViewController = host
-        window.title = "ExactWhisper Settings"
+        window.title = "Settings"
         window.identifier = NSUserInterfaceItemIdentifier("ExactWhisper.Settings")
         window.contentMinSize = minimum
         // Hosting can replace the initial content size before its first layout.

@@ -5,14 +5,15 @@ import Observation
 @MainActor @Observable
 final class DictationController {
     static let pasteKeyID = UUID(uuidString: "718EA428-8F3C-4A06-A00A-000000000003")!
-
+    static let quickAddDictionaryKeyID = UUID(uuidString: "718EA428-8F3C-4A06-A00A-000000000005")!
     struct Notice: Equatable {
         var label: String
         var message: String
-        enum Phase { case recording, processing, fallback, message }
+        enum Phase { case recording, processing, slow, fallback, message }
         var phase: Phase = .message
         var engine: String? = nil
-        var canCancel: Bool { phase == .recording || phase == .processing || phase == .fallback }
+        var retryID: UUID? = nil
+        var canCancel: Bool { phase != .message }
     }
 
     private struct Route {
@@ -42,6 +43,14 @@ final class DictationController {
         let started = ContinuousClock.now
     }
 
+    private struct PrimaryAttempt {
+        let id: UUID
+        let work: Task<String, any Error>
+        let target: InsertionTarget?
+        var retryRequested = false
+    }
+
+    @ObservationIgnored private var primaryAttempt: PrimaryAttempt?
     @ObservationIgnored private let files: AppFiles
     @ObservationIgnored private let recoveryStore: RecoveryStore
     @ObservationIgnored private let tokens: Tokens
@@ -53,6 +62,7 @@ final class DictationController {
     @ObservationIgnored private var internetUnavailable = false
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var preparation: Task<Void, Never>?
+    @ObservationIgnored private var localTake: PluginSpeech.LocalTake?
     @ObservationIgnored private var expiry: Task<Void, Never>?
     @ObservationIgnored private var retryingTakeID: UUID?
     @ObservationIgnored private var session: Session?
@@ -62,6 +72,8 @@ final class DictationController {
     @ObservationIgnored private let fixture: URL?
     @ObservationIgnored private let qaDirectory: URL?
     @ObservationIgnored var onNotice: ((Notice?) -> Void)?
+    @ObservationIgnored var onQuickAddDictionary: (() -> Void)?
+    @ObservationIgnored var onDismissQuickAddDictionary: (() -> Void)?
 
     private(set) var settings: AppSettings
     var settingsMessage: PageFeedback?
@@ -128,7 +140,10 @@ final class DictationController {
             if FileManager.default.fileExists(atPath: files.settings.path) {
                 settings = try JSONFiles.read(AppSettings.self, from: files.settings)
             }
+            AppDiagnostics.log(.settings, "profile.loaded", ["workflows": String(settings.shortcuts.count),
+                "connections": String(settings.connections.count), "dictionaryRules": String(settings.dictionary.corrections.count)])
         } catch {
+            AppDiagnostics.log(.settings, "profile.loadFailed", AppDiagnostics.failure(error))
             readOnly = true
             settingsMessage = .error((error as? EngineError)?.localizedDescription ??
                 "Settings or local storage couldn’t be opened. Existing files were left untouched.")
@@ -138,7 +153,13 @@ final class DictationController {
         refreshBindings()
         network.pathUpdateHandler = { [weak self] path in
             let unavailable = path.status == .unsatisfied
-            Task { @MainActor in self?.internetUnavailable = unavailable }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.internetUnavailable != unavailable {
+                    AppDiagnostics.log(.network, "reachability.changed", ["unavailable": String(unavailable)])
+                }
+                self.internetUnavailable = unavailable
+            }
         }
         network.start(queue: DispatchQueue(label: "ExactWhisper.BackupReachability"))
     }
@@ -160,6 +181,7 @@ final class DictationController {
         permissionRequested = true
         let allowed = await Microphone.requestAccess()
         permissionRequested = false
+        AppDiagnostics.log(.settings, "permission.microphone", ["granted": String(allowed)])
         settingsMessage = allowed ? .success("Microphone access granted.")
             : .warning("Allow microphone access in System Settings → Privacy & Security → Microphone.")
     }
@@ -169,6 +191,7 @@ final class DictationController {
     private var usesKeyboardMonitoring: Bool {
         settings.shortcuts.contains { $0.enabled && $0.key.map(HotkeyRegistry.requiresMonitoring) == true }
             || settings.pasteLastKey.map(HotkeyRegistry.requiresMonitoring) == true
+            || settings.quickAddDictionaryKey.map(HotkeyRegistry.requiresMonitoring) == true
     }
 
     var keyboardPermissionState: (granted: Bool, operational: Bool)? {
@@ -191,16 +214,35 @@ final class DictationController {
         guard candidate != settings else { return }
         do {
             try JSONFiles.write(candidate, to: files.settings)
-            let register = candidate.pasteLastKey != settings.pasteLastKey ||
+            let register = candidate.pasteLastKey != settings.pasteLastKey || candidate.quickAddDictionaryKey != settings.quickAddDictionaryKey ||
                 candidate.shortcuts.map { $0.enabled ? $0.key?.binding(for: $0.id) : nil } !=
                 settings.shortcuts.map { $0.enabled ? $0.key?.binding(for: $0.id) : nil } ||
                 candidate.shortcuts.map(\.mode) != settings.shortcuts.map(\.mode)
             let escapeChanged = candidate.escapeCancelsDictation != settings.escapeCancelsDictation
+            let dictionaryChanged = candidate.dictionary != settings.dictionary
+            let previousShortcuts = settings.shortcuts
+            AppDiagnostics.log(.settings, "profile.saved", ["bindingsChanged": String(register),
+                "workflowsChanged": String(candidate.shortcuts != previousShortcuts),
+                "connectionsChanged": String(candidate.connections != settings.connections),
+                "dictionaryChanged": String(dictionaryChanged), "escapeChanged": String(escapeChanged),
+                "recoveryChanged": String(candidate.recoveryPreferences != settings.recoveryPreferences)])
             settings = candidate
             if escapeChanged { updateEscape() }
             settingsMessage = nil
             if register { refreshBindings() }
-        } catch { settingsMessage = .error("Couldn’t save settings. The previous settings are still in use.") }
+        } catch {
+            AppDiagnostics.log(.settings, "profile.saveFailed", AppDiagnostics.failure(error))
+            settingsMessage = .error("Couldn’t save settings. The previous settings are still in use.")
+        }
+    }
+
+    func saveDictionaryCorrection(_ from: String, _ to: String) throws {
+        var dictionary = settings.dictionary
+        try dictionary.saveCorrection(from: from, to: to)
+        update { $0.dictionary = dictionary }
+        guard settings.dictionary == dictionary else {
+            throw EngineError(settingsMessage?.text ?? "The replacement couldn’t be saved.")
+        }
     }
 
     func savePluginSettings(_ options: [String: String], connection: EngineConnection) throws {
@@ -222,6 +264,7 @@ final class DictationController {
                               onStatus: PluginInstallStatus.Update? = nil) async throws {
         guard !readOnly else { throw EngineError("Settings are read-only.") }
         guard !hasPlugin(entry.id) else { throw EngineError("A plugin with that ID is already installed.") }
+        AppDiagnostics.log(.plugins, "install.requested", ["plugin": entry.id.uuidString, "version": entry.version])
         let payload = try await catalog.verifiedArtifact(for: entry, onStatus: onStatus)
         try Task.checkCancellation()
         guard !hasPlugin(entry.id) else { throw EngineError("A plugin with that ID is already installed.") }
@@ -244,6 +287,7 @@ final class DictationController {
             try storage.remove(connectionID: id, manifest: manifest)
             throw EngineError(settingsMessage?.text ?? "The plugin could not be saved.")
         }
+        AppDiagnostics.log(.plugins, "install.finished", ["plugin": entry.id.uuidString, "version": entry.version])
     }
 
     func updateCatalogPlugin(_ entry: PluginCatalogEntry, from catalog: PluginCatalog,
@@ -255,6 +299,7 @@ final class DictationController {
         guard let installed = settings.connections.first(where: entry.canUpdate), let oldManifest = installed.manifest else {
             throw EngineError("This update is no longer available for the installed plugin.")
         }
+        AppDiagnostics.log(.plugins, "update.requested", ["plugin": entry.id.uuidString, "version": entry.version])
         updatingCatalogPlugin = true
         defer { updatingCatalogPlugin = false }
         let payload = try await catalog.verifiedArtifact(for: entry, onStatus: onStatus)
@@ -279,7 +324,11 @@ final class DictationController {
             throw error
         }
         do { try storage.remove(connectionID: installed.id, manifest: oldManifest, digest: installed.catalogSHA256) }
-        catch { settingsMessage = .warning("Plugin updated, but the previous executable could not be deleted.") }
+        catch {
+            AppDiagnostics.log(.plugins, "update.cleanupFailed", AppDiagnostics.failure(error))
+            settingsMessage = .warning("Plugin updated, but the previous executable could not be deleted.")
+        }
+        AppDiagnostics.log(.plugins, "update.finished", ["plugin": entry.id.uuidString, "version": entry.version])
     }
 
     func install(_ manifest: PluginManifest) {
@@ -287,6 +336,7 @@ final class DictationController {
             settingsMessage = .warning("A plugin with that ID is already installed."); return
         }
         update { $0.connections.append(.init(id: UUID(), name: manifest.name, kind: .plugin, manifest: manifest)) }
+        AppDiagnostics.log(.plugins, "manualImport.finished", ["plugin": manifest.id, "saved": String(settings.connections.contains { $0.manifest?.id == manifest.id })])
     }
 
     func saveAPI(id: UUID?, name: String, endpoint: String, model: String, key: String) throws {
@@ -342,6 +392,25 @@ final class DictationController {
         try replaceConnection(moved)
     }
 
+    func saveDeepgramKey(_ value: String?, connection: EngineConnection) throws {
+        guard !busy, !transcribingFile, !updatingCatalogPlugin, !readOnly,
+              var installed = settings.connections.first(where: { $0.id == connection.id && $0.officialPlugin == .deepgram }) else {
+            throw EngineError("Wait for transcription or the plugin update to finish, then try again.")
+        }
+        let old = installed.tokenReference
+        if let value {
+            let key = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard DeepgramSpeech.validKey(key) else { throw SpeechRouteError.invalidAPIKey }
+            _ = try ManagedPluginFiles(root: files.root).verifiedOfficialExecutable(.deepgram, installed: installed)
+            installed.tokenReference = try tokens.save(key)
+        } else {
+            installed.tokenReference = nil
+        }
+        do { try replaceConnection(installed) }
+        catch { tokens.remove(installed.tokenReference); throw error }
+        tokens.remove(old)
+    }
+
     func saveConnector(id: UUID?, name: String, endpoint: String, models: [String], key: String,
                        clearKey: Bool = false) throws {
         guard !busy, !readOnly, let installed = compatiblePlugin else {
@@ -393,10 +462,12 @@ final class DictationController {
             throw EngineError("This model is no longer available.")
         }
         try await withModelStorageChange { try await officialModels.remove(model) }
+        AppDiagnostics.log(.models, "download.removed", ["model": choice.model])
     }
 
     func releaseAppleLanguage(_ language: String) async throws {
         try await withModelStorageChange { try await LocalSpeech.releaseLanguage(language) }
+        AppDiagnostics.log(.models, "language.released", ["language": language])
     }
 
     private func withModelStorageChange(_ action: () async throws -> Void) async throws {
@@ -405,11 +476,22 @@ final class DictationController {
         }
         changingModelStorage = true
         defer { changingModelStorage = false }
-        try await action()
+        do { try await action() }
+        catch {
+            AppDiagnostics.log(.models, "storageChange.failed", AppDiagnostics.failure(error))
+            throw error
+        }
     }
 
     private func pluginModelStatus(_ connection: EngineConnection, modelID: String, language: String?,
                                    checksLanguage: Bool) async -> ModelStatus {
+        if connection.needsDeepgramKey { return .unavailable(language: language, reason: DeepgramSpeech.keySetup) }
+        if connection.officialPlugin == .deepgram {
+            if checksLanguage, let problem = connection.languageProblem(for: modelID, language: language) {
+                return .unavailable(language: language, reason: problem)
+            }
+            return .configured
+        }
         guard let plugin = connection.officialPlugin, plugin.isLocal else { return .configured }
         guard let model = plugin.localModel(modelID) else {
             return .unavailable(language: language, reason: "This model is unavailable in this build.")
@@ -439,6 +521,7 @@ final class DictationController {
             }
         }
         if !settings.connections.contains(where: { $0.id == connection.id }) {
+            AppDiagnostics.log(.plugins, "connection.removed", ["kind": String(describing: connection.kind), "connection": connection.id.uuidString])
             tokens.remove(connection.tokenReference)
             if connection.catalogVersion != nil, let manifest = connection.manifest {
                 do { try ManagedPluginFiles(root: files.root).remove(connectionID: connection.id, manifest: manifest, digest: connection.catalogSHA256) }
@@ -447,7 +530,7 @@ final class DictationController {
         }
     }
 
-    func choiceName(_ choice: ModelChoice) -> String { engine(for: choice)?.label(choice.model) ?? "Unavailable engine" }
+    func choiceName(_ choice: ModelChoice) -> String { engine(for: choice)?.label(choice.model) ?? "Unavailable choice" }
 
     func engine(for choice: ModelChoice) -> EngineConnection? {
         engines.first { $0.id == choice.connectionID && $0.models.contains(choice.model) && ($0.kind != .connector || compatiblePlugin != nil) }
@@ -469,12 +552,26 @@ final class DictationController {
 
     func choices() -> [ModelChoice] {
         let hasConnector = compatiblePlugin != nil
-        return engines.filter { $0.kind != .connector || hasConnector }
+        return engines.filter { ($0.kind != .connector || hasConnector) && !$0.needsDeepgramKey }
             .flatMap { engine in engine.models.map { ModelChoice(connectionID: engine.id, model: $0) } }
     }
 
     func prepare(_ choice: ModelChoice, language: String?, checksLanguage: Bool = true,
                  onStatus: ModelStatus.Update? = nil) async throws {
+        let started = ContinuousClock.now
+        let fields = ["model": choice.model, "language": language ?? "automatic"]
+        AppDiagnostics.log(.models, "prepare.requested", fields)
+        do {
+            try await prepareModel(choice, language: language, checksLanguage: checksLanguage, onStatus: onStatus)
+            AppDiagnostics.log(.models, "prepare.finished", fields.merging(["elapsedMs": String(milliseconds(since: started))]) { a, _ in a })
+        } catch {
+            AppDiagnostics.log(.models, "prepare.failed", fields.merging(AppDiagnostics.failure(error)) { a, _ in a })
+            throw error
+        }
+    }
+
+    private func prepareModel(_ choice: ModelChoice, language: String?, checksLanguage: Bool,
+                              onStatus: ModelStatus.Update?) async throws {
         guard let connection = engine(for: choice) else { return }
         let request = EngineRequest(audioURL: files.newRecording(), model: choice.model, language: language)
         switch connection.kind {
@@ -494,7 +591,7 @@ final class DictationController {
 
     func modelStatus(_ choice: ModelChoice, language: String?, checksLanguage: Bool = true) async -> ModelStatus {
         guard let connection = engine(for: choice) else {
-            return .unavailable(language: language, reason: "The engine or model is no longer configured.")
+            return .unavailable(language: language, reason: "This transcription choice is no longer available.")
         }
         let request = EngineRequest(audioURL: files.newRecording(), model: choice.model, language: language)
         return switch connection.kind {
@@ -512,7 +609,7 @@ final class DictationController {
         guard !transcribingFile, !changingModelStorage, !updatingCatalogPlugin else {
             throw EngineError("Wait for the current file, plugin or model work to finish, then try again.")
         }
-        guard let connection = engine(for: choice) else { throw EngineError("Choose a configured engine and try again.") }
+        guard let connection = engine(for: choice) else { throw EngineError("Choose another option under Transcribe with and try again.") }
         guard remoteApproval(for: choice) == approval else {
             throw EngineError("Review the audio upload destination and try again.")
         }
@@ -531,11 +628,11 @@ final class DictationController {
         try Task.checkCancellation()
         guard engine(for: choice) == connection, connection.kind != .connector || connector == compatiblePlugin,
               remoteApproval(for: choice) == approval else {
-            throw EngineError("The engine or upload destination changed. Review it and try again.")
+            throw EngineError("Your transcription choice or upload destination changed. Review it and try again.")
         }
         if case let .unavailable(_, reason) = status { throw EngineError(reason) }
         guard status.isReadyOffline || status == .configured else {
-            throw EngineError("Set up the selected engine and language, then try again.")
+            throw EngineError("Set up your transcription choice for this language, then try again.")
         }
         onPrepared()
         let raw = try await transcribe(route, audio: wav, language: language)
@@ -550,11 +647,15 @@ final class DictationController {
         return formatted.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func dismissNotice() { if !busy { notice = nil } }
+    func dismissNotice() {
+        AppDiagnostics.log(.indicator, "message.dismiss", ["blockedByBusy": String(busy)])
+        if !busy { notice = nil }
+    }
 
     func copyLast() {
         guard let lastResult else { settingsMessage = .info("Record a dictation first."); return }
         TextInsertion.explicitCopy(lastResult)
+        AppDiagnostics.log(.paste, "copyLast.requested")
         settingsMessage = .success("Last dictation copied.")
     }
 
@@ -567,15 +668,28 @@ final class DictationController {
     private func updateEscape() {
         let enabled = settings.escapeCancelsDictation != false && !editingKey && notice?.canCancel == true
         let heldKey = recording && session?.shortcut.mode == .holdToTalk ? session?.shortcut.key : nil
-        escape.update(enabled: enabled, heldKey: heldKey) { [weak self] in self?.cancelDictation() }
+        escape.update(enabled: enabled, heldKey: heldKey) { [weak self] in self?.cancelDictation(source: "escape") }
     }
 
-    func cancelDictation() {
+    func retrySlowDictation(_ id: UUID, click: InsertionTarget.Interaction?) {
+        guard let attempt = primaryAttempt, attempt.id == id, !attempt.retryRequested,
+              let notice, notice.retryID == id, task?.isCancelled == false else { return }
+        AppDiagnostics.log(.dictation, "retry.requested", ["take": id.uuidString])
+        if let click { attempt.target?.allowIndicatorClick(click) }
+        primaryAttempt?.retryRequested = true
+        attempt.work.cancel()
+        show("Retrying…", notice.message, phase: .processing, engine: notice.engine)
+    }
+
+    func cancelDictation(source: String) {
+        AppDiagnostics.log(.indicator, "cancel.requested", ["source": source, "available": String(notice?.canCancel == true)])
         guard notice?.canCancel == true else { return }
         stop()
     }
 
     func stop() {
+        AppDiagnostics.log(.dictation, "stop.requested", ["recording": String(recording), "busy": String(busy),
+            "take": session?.id.uuidString ?? retryingTakeID?.uuidString ?? "none"])
         preparation?.cancel()
         preparation = nil
         if recording {
@@ -586,8 +700,20 @@ final class DictationController {
             }
             session = nil
             recording = false
-            busy = false
-            refreshBindings()
+            if let take = localTake {
+                localTake = nil
+                take.cancel()
+                // Stay busy until the worker is gone, including when quitting.
+                task = Task {
+                    await take.cancelAndWait()
+                    busy = false
+                    task = nil
+                    refreshBindings()
+                }
+            } else {
+                busy = false
+                refreshBindings()
+            }
             event("cancelled")
         } else if busy {
             if notice?.canCancel == true { notice = nil }
@@ -622,6 +748,7 @@ final class DictationController {
                 scheduleRecoveryRefresh(after: max(0, deadline.timeIntervalSinceNow) + 0.05)
             }
         } catch {
+            AppDiagnostics.log(.recovery, "list.failed", AppDiagnostics.failure(error))
             recoveryMessage = "Recovery couldn’t be refreshed. Try again."
             scheduleRecoveryRefresh(after: 60)
         }
@@ -641,8 +768,12 @@ final class DictationController {
         var failed = false
         for take in retained {
             do { try recoveryStore.discard(take) }
-            catch { failed = true }
+            catch {
+                AppDiagnostics.log(.recovery, "discard.failed", AppDiagnostics.failure(error))
+                failed = true
+            }
         }
+        AppDiagnostics.log(.recovery, "discard.finished", ["count": String(retained.count), "failed": String(failed)])
         refreshRecovery()
         recoveryFeedback = failed ? .error("Some recordings couldn’t be discarded. Try again.")
             : .success(retained.count == 1 ? "Recording discarded." : "Recordings discarded.")
@@ -672,13 +803,15 @@ final class DictationController {
         }
         let standing = standingRecoveryPermission(for: take, choice: choice, destination: engine(for: choice)?.destination)
         guard let route = approvedRoute(choice, permission: permission ?? standing) else {
-            recoveryFeedback = .warning("Select an available engine to retry this recording."); return
+            recoveryFeedback = .warning("Choose an available option to retry this recording."); return
         }
-        if let problem = route.connection.officialPlugin?.localModel(choice.model)?.languageProblem(language) {
+        if route.connection.needsDeepgramKey { recoveryFeedback = .warning(DeepgramSpeech.keySetup); return }
+        if let problem = route.connection.languageProblem(for: choice.model, language: language) {
             recoveryFeedback = .warning(problem); return
         }
         let audio = recoveryStore.audio(for: take)
         let dictionary = settings.dictionary
+        AppDiagnostics.log(.recovery, "retry.started", ["take": take.id.uuidString, "model": route.choice.model])
         retryingTakeID = take.id
         busy = true
         show("Retrying saved recording…", route.label, phase: .processing, engine: route.display(for: language))
@@ -699,9 +832,11 @@ final class DictationController {
                 shortcut.language = language
                 let corrected = self.format(raw, with: shortcut, library: dictionary)
                 guard !corrected.isEmpty else {
-                    self.recoveryFeedback = .info("No speech found. Try a different engine or language.")
+                    AppDiagnostics.log(.recovery, "retry.empty", ["take": take.id.uuidString])
+                    self.recoveryFeedback = .info("No speech found. Try another transcription option or language.")
                     return
                 }
+                AppDiagnostics.log(.recovery, "retry.result", ["take": take.id.uuidString, "characters": String(corrected.count)], transcript: corrected)
                 self.recordResult(corrected, route: route)
                 do {
                     try self.recoveryStore.discard(take)
@@ -714,6 +849,7 @@ final class DictationController {
                     self.recoveryFeedback = .warning("Transcript recovered. Use Discard to remove the saved audio.")
                 }
             } catch {
+                AppDiagnostics.log(.recovery, "retry.failed", AppDiagnostics.failure(error).merging(["take": take.id.uuidString]) { a, _ in a })
                 if Task.isCancelled || error is CancellationError {
                     self.notice = nil
                     self.event("cancelled")
@@ -732,6 +868,7 @@ final class DictationController {
         let enabled = settings.shortcuts.filter(\.enabled)
         var bindings = enabled.compactMap { $0.key?.binding(for: $0.id) }
         if let key = settings.pasteLastKey { bindings.append(key.binding(for: Self.pasteKeyID)) }
+        if let key = settings.quickAddDictionaryKey { bindings.append(key.binding(for: Self.quickAddDictionaryKeyID)) }
         let holdIDs = Set(enabled.filter { $0.mode == .holdToTalk }.map(\.id))
         lastKeyboardPermission = usesKeyboardMonitoring ? HotkeyRegistry.hasStandaloneMonitoringPermission : nil
         problems = hotkeys.replace(bindings, holdIDs: holdIDs, onInterruptedHold: { [weak self] id in
@@ -741,11 +878,19 @@ final class DictationController {
     }
 
     private func keyEvent(_ id: UUID, down: Bool) {
+        if down {
+            let action = id == Self.pasteKeyID ? "pasteLast" : id == Self.quickAddDictionaryKeyID ? "quickAddDictionary" : id.uuidString
+            AppDiagnostics.log(.shortcut, "action.received", ["action": action,
+                "recording": String(recording), "busy": String(busy), "editing": String(editingKey)])
+        }
         if recording, let current = session {
             let active = current.shortcut
             // Only the shortcut that started this recording can finish it. Its mode
             // is frozen, even if Settings changes while the mic is open.
-            guard id == active.id, down == (active.mode == .pressStartStop) else { return }
+            guard id == active.id, down == (active.mode == .pressStartStop) else {
+                if down, id != active.id { AppDiagnostics.log(.shortcut, "action.ignoredOtherRecording") }
+                return
+            }
             if active.mode == .pressStartStop, current.started.duration(to: .now) < .milliseconds(300) {
                 stop()
             } else {
@@ -753,16 +898,29 @@ final class DictationController {
             }
             return
         }
-        guard down, !busy else { return }
-        if id == Self.pasteKeyID { pasteLast(); return }
-        guard !changingModelStorage else { return }
+        guard down else { return }
+        guard !busy else { AppDiagnostics.log(.shortcut, "action.ignoredBusy"); return }
+        if id == Self.quickAddDictionaryKeyID { onQuickAddDictionary?(); return }
+        if id == Self.pasteKeyID { onDismissQuickAddDictionary?(); pasteLast(); return }
+        guard !changingModelStorage else { AppDiagnostics.log(.shortcut, "action.ignoredModelChange"); return }
         guard let shortcut = settings.shortcuts.first(where: { $0.id == id && $0.enabled }) else { return }
         start(shortcut)
     }
 
     private func start(_ shortcut: DictationShortcut) {
-        guard !readOnly else { show("Can’t save audio", "Local storage could not be opened."); return }
+        guard !readOnly else {
+            AppDiagnostics.log(.dictation, "start.blocked", ["reason": "profileReadOnly"])
+            show("Can’t save audio", "Local storage could not be opened.")
+            return
+        }
+        if engine(for: shortcut.primary)?.needsDeepgramKey == true {
+            AppDiagnostics.log(.dictation, "start.blocked", ["reason": "missingProviderKey"])
+            show("Finish shortcut setup", DeepgramSpeech.keySetup + " Nothing was recorded.")
+            event("setupRequired")
+            return
+        }
         if needsUploadApproval(shortcut) {
+            AppDiagnostics.log(.dictation, "start.blocked", ["reason": "uploadApprovalRequired"])
             show("Finish shortcut setup", "Open Workflows and finish setup for “\(shortcut.name)”. Nothing was recorded.")
             event("setupRequired")
             return
@@ -772,7 +930,8 @@ final class DictationController {
             startUnavailable(shortcut)
             return
         }
-        if let problem = primary.connection.officialPlugin?.localModel(shortcut.primary.model)?.languageProblem(shortcut.language) {
+        if let problem = primary.connection.languageProblem(for: shortcut.primary.model, language: shortcut.language) {
+            AppDiagnostics.log(.dictation, "start.blocked", ["reason": "languageUnsupported", "model": shortcut.primary.model])
             show("Finish shortcut setup", "\(problem) Open Workflows to update “\(shortcut.name)”. Nothing was recorded.")
             event("setupRequired")
             return
@@ -782,25 +941,42 @@ final class DictationController {
 
     private func startUnavailable(_ shortcut: DictationShortcut) {
         let connection = engine(for: shortcut.primary) ?? EngineConnection(id: shortcut.primary.connectionID,
-            name: "Unavailable engine", kind: .plugin)
+            name: "Unavailable choice", kind: .plugin)
         begin(shortcut, primary: Route(choice: shortcut.primary, connection: connection))
     }
 
     private func begin(_ shortcut: DictationShortcut, primary: Route) {
         guard microphoneAuthorized else {
+            AppDiagnostics.log(.microphone, "capture.permissionMissing")
             show("Microphone access needed", "Open Settings to allow microphone access, then try again.")
             return
         }
-        let backup = shortcut.backup.flatMap { $0 == shortcut.primary ? nil : approvedRoute($0, permission: shortcut.backupPermission) }
+        let backup = shortcut.backup.flatMap { choice -> Route? in
+            guard choice != shortcut.primary, let route = approvedRoute(choice, permission: shortcut.backupPermission),
+                  !route.connection.needsDeepgramKey else { return nil }
+            return route
+        }
         let dictionary = settings.dictionary
         let next = Session(shortcut: shortcut, primary: primary, backup: backup,
             dictionary: dictionary, recording: files.newRecording())
+        AppDiagnostics.$operation.withValue(next.id) {
+            AppDiagnostics.log(.dictation, "recording.startRequested", ["workflow": shortcut.id.uuidString,
+                "mode": String(describing: shortcut.mode), "model": primary.choice.model, "autoPaste": String(shortcut.autoPaste)])
+        }
         do {
             if fixture == nil { try mic.start(to: next.recording) }
+            AppDiagnostics.$operation.withValue(next.id) { AppDiagnostics.log(.microphone, "capture.started", ["fixture": String(fixture != nil)]) }
             session = next
             busy = true
             recording = true
-            if primary.connection.kind == .apple {
+            if primary.connection.destination == nil, let plugin = primary.connection.officialPlugin,
+               plugin.preparesLiveTake(version: primary.connection.catalogVersion) {
+                let storage = officialModels
+                let managed = ManagedPluginFiles(root: files.root)
+                localTake = PluginSpeech.LocalTake {
+                    try await Self.verifiedLocalModel(primary, language: shortcut.language, storage: storage, managed: managed)
+                }
+            } else if primary.connection.kind == .apple {
                 let request = EngineRequest(audioURL: next.recording, model: primary.choice.model, language: shortcut.language)
                 preparation = Task {
                     // Resolve assets off the hotkey path, without downloading anything.
@@ -811,13 +987,25 @@ final class DictationController {
             let instruction = shortcut.mode == .holdToTalk ? "Release to finish" : "Press \(shortcut.key?.label ?? "again") to finish"
             show("Recording", instruction,
                  phase: .recording, engine: primary.display(for: shortcut.language))
-        } catch { remove(next.recording); show("Couldn’t start recording", error.localizedDescription) }
+        } catch {
+            AppDiagnostics.$operation.withValue(next.id) { AppDiagnostics.log(.microphone, "capture.startFailed", AppDiagnostics.failure(error)) }
+            remove(next.recording)
+            show("Couldn’t start recording", error.localizedDescription)
+        }
     }
 
     private func finish() {
         guard let current = session else { return }
+        AppDiagnostics.$operation.withValue(current.id) { finish(current) }
+    }
+
+    private func finish(_ current: Session) {
+        let take = localTake
+        localTake = nil
         let released = ContinuousClock.now
+        AppDiagnostics.log(.dictation, "recording.finishRequested", ["elapsedMs": String(milliseconds(since: current.started))])
         let target = current.shortcut.autoPaste ? InsertionTarget.capture(purpose: .automatic) : nil
+        AppDiagnostics.log(.dictation, "paste.decision", ["autoPaste": String(current.shortcut.autoPaste), "targetCaptured": String(target != nil)])
         recording = false
         show("Transcribing…", current.primary.label, phase: .processing,
              engine: current.primary.display(for: current.shortcut.language))
@@ -831,6 +1019,7 @@ final class DictationController {
                 self.session = nil
                 self.task = nil
                 self.busy = false
+                AppDiagnostics.log(.dictation, "operation.cleanedUp", ["cancelled": String(Task.isCancelled)])
                 self.refreshBindings()
             }
             do {
@@ -842,7 +1031,10 @@ final class DictationController {
                     try Task.checkCancellation()
                     try self.mic.stop()
                 }
+                AppDiagnostics.log(.microphone, "capture.finished")
             } catch {
+                AppDiagnostics.log(.microphone, "capture.finishFailed", AppDiagnostics.failure(error))
+                await take?.cancelAndWait()
                 if Task.isCancelled || error is CancellationError {
                     self.notice = nil
                     self.event("cancelled")
@@ -850,35 +1042,44 @@ final class DictationController {
                 return
             }
             do {
-                try Task.checkCancellation()
-                let result = try await self.transcribeSession(current)
+                let result = try await self.transcribeSession(current, localTake: take, released: released, target: target)
                 try Task.checkCancellation()
                 let text = self.format(result.raw, with: current.shortcut, library: current.dictionary)
                 guard !text.isEmpty else {
+                    AppDiagnostics.log(.dictation, "result.empty")
                     self.notice = nil
                     self.event("emptyResult")
                     return
                 }
+                AppDiagnostics.log(.dictation, "result.ready", ["model": result.route.choice.model,
+                    "backup": String(result.usedBackup), "characters": String(text.count)], transcript: text)
                 self.recordResult(text, route: result.route)
                 var inserted = false
-                if let target { inserted = await self.deliver(text, to: target) }
+                if let target {
+                    inserted = await TextInsertion.insert(text, target: target, canPostPaste: self.hotkeys.canPostPaste).posted
+                }
                 // A result without a safe destination stays in memory without a notice.
                 self.notice = nil
+                AppDiagnostics.log(.dictation, "result.finished", ["inserted": String(inserted), "elapsedMs": String(self.milliseconds(since: released))])
                 let routeLabel = result.route.label + (result.usedBackup ? " (backup)" : "")
                 self.event("result", ["route": routeLabel, "text": text, "inserted": inserted, "ms": self.milliseconds(since: released)])
             } catch {
                 if Task.isCancelled || error is CancellationError {
+                    AppDiagnostics.log(.dictation, "result.cancelled")
                     self.notice = nil
                     self.event("cancelled")
                     return
                 }
+                AppDiagnostics.log(.dictation, "result.failed", AppDiagnostics.failure(error))
                 do {
                     _ = try self.recoveryStore.save(current.recording, shortcut: current.shortcut, routeName: current.primary.label,
                                                     preferences: self.recoveryPreferences)
                     self.refreshRecovery()
                     self.show("Recording saved in Recovery", "\(self.notice?.engine ?? current.primary.label): \(error.localizedDescription)")
+                    AppDiagnostics.log(.recovery, "recording.saved", ["count": String(self.recovery.count)])
                     self.event("saved", ["count": self.recovery.count])
                 } catch let saveError {
+                    AppDiagnostics.log(.recovery, "recording.saveFailed", AppDiagnostics.failure(saveError))
                     self.refreshRecovery()
                     self.show("Recording wasn’t saved", "\(error.localizedDescription) \(saveError.localizedDescription)")
                     self.event("notSaved")
@@ -887,45 +1088,113 @@ final class DictationController {
         }
     }
 
-    private func transcribeSession(_ session: Session) async throws -> (raw: String, route: Route, usedBackup: Bool) {
-        let activeShortcut = settings.shortcuts.first { $0.id == session.shortcut.id }
-        // Revoking remote permission also protects a recording that is still in progress.
-        // We never silently substitute a route that was edited after key-down.
-        if session.primary.connection.destination != nil {
-            guard activeShortcut?.primaryPermission == session.shortcut.primaryPermission,
-                  stillApproved(session.primary, permission: session.shortcut.primaryPermission) else {
-                throw EngineError("The primary engine’s audio destination is not approved.")
+    private func requirePrimaryUploadApproval(_ session: Session) throws {
+        // Never resend to a destination that changed or lost approval after recording began.
+        guard session.primary.connection.destination != nil else { return }
+        let active = settings.shortcuts.first { $0.id == session.shortcut.id }
+        guard active?.primaryPermission == session.shortcut.primaryPermission,
+              stillApproved(session.primary, permission: session.shortcut.primaryPermission) else {
+            throw EngineError("This workflow isn’t approved to send audio to the selected destination.")
+        }
+    }
+
+    private func runPrimary(_ session: Session, localTake: PluginSpeech.LocalTake?) async throws -> String {
+        try Task.checkCancellation()
+        guard stillApproved(session.primary, permission: session.shortcut.primaryPermission) else {
+            throw EngineError("This workflow’s first transcription choice isn’t available.")
+        }
+        if let localTake {
+            // A speculative load failure must not trigger a backup for valid silence.
+            if try await Self.isSilentLocalTake(session.recording) {
+                AppDiagnostics.log(.speech, "preloaded.silent")
+                return ""
+            }
+            let started = ContinuousClock.now
+            AppDiagnostics.log(.speech, "preloaded.started", ["model": session.primary.choice.model])
+            do {
+                let text = try await localTake.transcribe(session.recording)
+                AppDiagnostics.log(.speech, "preloaded.finished", ["elapsedMs": String(milliseconds(since: started)), "empty": String(text.isEmpty)])
+                return text
+            } catch {
+                AppDiagnostics.log(.speech, "preloaded.failed", AppDiagnostics.failure(error))
+                throw error
             }
         }
+        return try await transcribe(session.primary, audio: session.recording, language: session.shortcut.language)
+    }
+
+    private func primaryResult(_ session: Session, localTake: PluginSpeech.LocalTake?,
+                               released: ContinuousClock.Instant, target: InsertionTarget?) async throws -> String {
+        let work = Task {
+            try requirePrimaryUploadApproval(session)
+            return try await runPrimary(session, localTake: localTake)
+        }
+        primaryAttempt = .init(id: session.id, work: work, target: target)
+        let offerAt = released + .seconds(5)
+        let offer = Task { [weak self] in
+            do { try await Task.sleep(until: offerAt, clock: .continuous) } catch { return }
+            guard let self, self.primaryAttempt?.id == session.id, self.task?.isCancelled == false else { return }
+            self.show("Still transcribing…", session.primary.label, phase: .slow,
+                      engine: session.primary.display(for: session.shortcut.language), retryID: session.id)
+        }
+        let result = await withTaskCancellationHandler {
+            await work.result
+        } onCancel: {
+            work.cancel()
+        }
+        offer.cancel()
+        let retryRequested = primaryAttempt?.retryRequested == true
+        primaryAttempt = nil
+        if notice?.retryID == session.id {
+            show("Transcribing…", session.primary.label, phase: .processing,
+                 engine: session.primary.display(for: session.shortcut.language))
+        }
+        // Stop a preloaded worker even if it never got the WAV.
+        await localTake?.cancelAndWait()
+        try Task.checkCancellation()
+        guard retryRequested else { return try result.get() }
+        try requirePrimaryUploadApproval(session)
+        AppDiagnostics.log(.dictation, "retry.started")
+        event("retry", ["route": session.primary.label])
+        return try await runPrimary(session, localTake: nil)
+    }
+
+    private func transcribeSession(_ session: Session, localTake: PluginSpeech.LocalTake?, released: ContinuousClock.Instant,
+                                   target: InsertionTarget?) async throws -> (raw: String, route: Route, usedBackup: Bool) {
         do {
-            guard stillApproved(session.primary, permission: session.shortcut.primaryPermission) else {
-                throw EngineError("The primary engine isn’t available.")
-            }
-            let result = try await transcribe(session.primary, audio: session.recording, language: session.shortcut.language)
+            let result = try await primaryResult(session, localTake: localTake, released: released, target: target)
             return (result, session.primary, false)
-        } catch is CancellationError { throw CancellationError() }
-        catch {
+        } catch {
+            if error is CancellationError { throw CancellationError() }
             try Task.checkCancellation()
+            try requirePrimaryUploadApproval(session)
             guard let backup = session.backup, stillApproved(backup, permission: session.shortcut.backupPermission) else { throw error }
             if let destination = backup.connection.destination {
-                guard settings.shortcuts.first(where: { $0.id == session.shortcut.id })?.backupPermission == session.shortcut.backupPermission
-                else { throw error }
-                if internetUnavailable && !isLoopbackDestination(destination) { throw error }
+                guard settings.shortcuts.first(where: { $0.id == session.shortcut.id })?.backupPermission == session.shortcut.backupPermission else {
+                    AppDiagnostics.log(.dictation, "backup.blocked", ["reason": "approvalChanged"])
+                    throw error
+                }
+                if internetUnavailable && !isLoopbackDestination(destination) {
+                    AppDiagnostics.log(.dictation, "backup.blocked", ["reason": "networkUnavailable"])
+                    throw error
+                }
             }
             let primaryFailure = "\(session.primary.label): \(error.localizedDescription)"
             show("Trying \(backup.label)", primaryFailure, phase: .fallback, engine: backup.display(for: session.shortcut.language))
+            AppDiagnostics.log(.dictation, "backup.started", AppDiagnostics.failure(error).merging(["model": backup.choice.model]) { a, _ in a })
             event("fallback", ["route": backup.label])
             let result = try await transcribe(backup, audio: session.recording, language: session.shortcut.language)
             return (result, backup, true)
         }
     }
 
-    private func deliver(_ text: String, to target: InsertionTarget) async -> Bool {
-        await TextInsertion.insert(text, target: target, canPostPaste: hotkeys.canPostPaste)
-    }
-
     private func pasteLast() {
         guard !busy else { return }
+        AppDiagnostics.$operation.withValue(UUID()) { pasteLastAtCursor() }
+    }
+
+    private func pasteLastAtCursor() {
+        AppDiagnostics.log(.paste, "repeat.requested", ["hasResult": String(lastResult != nil)])
         guard let lastResult else { show("No dictation yet", "Record something first."); return }
         guard let target = InsertionTarget.capture(purpose: .explicit) else {
             if !accessibilityAuthorized {
@@ -937,6 +1206,7 @@ final class DictationController {
             return
         }
         guard TextInsertion.allows(lastResult, in: target) else {
+            AppDiagnostics.log(.paste, "repeat.multilineRejected")
             show("Use Copy Last Dictation", "This field might run text with line breaks. Copy Last Dictation is in General.")
             event("repeat", ["inserted": false])
             return
@@ -945,10 +1215,20 @@ final class DictationController {
         task = Task { [weak self] in
             guard let self else { return }
             defer { self.busy = false; self.task = nil }
-            let pasted = await self.deliver(lastResult, to: target)
-            if pasted { self.notice = nil }
-            else { self.show("Couldn’t paste dictation", "Click where you want the text and try again, or use Copy Last Dictation in General.") }
-            self.event("repeat", ["inserted": pasted])
+            let result = await TextInsertion.insert(lastResult, target: target, waitForShortcutRelease: false,
+                                                    canPostPaste: self.hotkeys.canPostPaste)
+            switch result {
+            case .posted:
+                self.notice = nil
+            case .clipboardCannotBePreserved:
+                self.show("Clipboard left unchanged", "Copy something you no longer need to keep on the clipboard, then try Paste Last Dictation again.")
+            case .notPosted:
+                if !Task.isCancelled {
+                    self.show("Couldn’t paste dictation", "Click where you want the text and try again, or use Copy Last Dictation in General.")
+                }
+            }
+            AppDiagnostics.log(.paste, "repeat.finished", ["result": result.rawValue])
+            self.event("repeat", ["inserted": result.posted])
         }
     }
 
@@ -967,18 +1247,62 @@ final class DictationController {
         return host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host == "::1"
     }
 
+    @concurrent private static func isSilentLocalTake(_ url: URL) async throws -> Bool {
+        try SpeechRouteSupport.withWAV(at: url) { _, _, _ in }
+        return try !SpeechInput.hasNonzeroAudio(SpeechInput.openWAV(url))
+    }
+
+    @concurrent private static func verifiedLocalModel(_ route: Route, language: String?, storage: OfficialModelStorage,
+                                                       managed: ManagedPluginFiles) async throws -> PluginSpeech.LocalModel {
+        guard let plugin = route.connection.officialPlugin, plugin.isLocal,
+              let model = plugin.localModel(route.choice.model),
+              route.connection.manifest?.models.contains(route.choice.model) == true else {
+            throw EngineError("This model is unavailable in this build.")
+        }
+        if let problem = model.languageProblem(language) { throw EngineError(problem) }
+        let modelPath = try await storage.pathForTake(model)
+        try Task.checkCancellation()
+        let executable = try managed.verifiedOfficialExecutable(plugin, installed: route.connection)
+        return .init(executable: executable, model: route.choice.model, language: language, modelPath: modelPath)
+    }
+
     private func transcribe(_ route: Route, audio: URL, language: String?) async throws -> String {
+        let started = ContinuousClock.now
+        AppDiagnostics.log(.speech, "route.started", ["kind": String(describing: route.connection.kind), "model": route.choice.model,
+            "language": language ?? "automatic", "remote": String(route.connection.destination != nil)])
+        do {
+            let text = try await dispatchTranscription(route, audio: audio, language: language)
+            AppDiagnostics.log(.speech, "route.finished", ["elapsedMs": String(milliseconds(since: started)), "empty": String(text.isEmpty)])
+            return text
+        } catch {
+            var detail = AppDiagnostics.failure(error)
+            if let routeError = error as? SpeechRouteError {
+                detail["reason"] = String(describing: routeError)
+                if case let .httpStatus(status) = routeError { detail["httpStatus"] = String(status) }
+            }
+            detail["elapsedMs"] = String(milliseconds(since: started))
+            AppDiagnostics.log(.speech, "route.failed", detail)
+            throw error
+        }
+    }
+
+    private func dispatchTranscription(_ route: Route, audio: URL, language: String?) async throws -> String {
         let request = EngineRequest(audioURL: audio, model: route.choice.model, language: language)
         switch route.connection.kind {
         case .apple: return try await LocalSpeech.transcribe(request)
         case .plugin:
             guard let manifest = route.connection.manifest else { throw EngineError("The plugin is unavailable.") }
             if let plugin = route.connection.officialPlugin, plugin.isLocal {
-                guard let model = plugin.localModel(request.model) else { throw EngineError("This model is unavailable in this build.") }
-                if let problem = model.languageProblem(language) { throw EngineError(problem) }
-                let path = try await officialModels.pathForTake(model)
-                _ = try ManagedPluginFiles(root: files.root).verifiedOfficialExecutable(plugin, installed: route.connection)
-                return try await PluginSpeech.transcribe(request, manifest: manifest, settings: ["modelPath": path.path])
+                let model = try await Self.verifiedLocalModel(route, language: language, storage: officialModels, managed: .init(root: files.root))
+                return try await PluginSpeech.transcribe(request, manifest: manifest, settings: ["modelPath": model.modelPath.path])
+            }
+            if route.connection.officialPlugin == .deepgram {
+                let executable = try ManagedPluginFiles(root: files.root).verifiedOfficialExecutable(.deepgram, installed: route.connection)
+                guard let key = try? tokens.load(route.connection.tokenReference), DeepgramSpeech.validKey(key) else {
+                    throw EngineError(DeepgramSpeech.keySetup)
+                }
+                if let problem = route.connection.languageProblem(for: request.model, language: language) { throw EngineError(problem) }
+                return try await PluginSpeech.transcribeDeepgram(request, executable: executable, apiKey: key)
             }
             return try await PluginSpeech.transcribe(request, manifest: manifest, settings: route.connection.pluginSettings ?? [:])
         case .connector:
@@ -1003,8 +1327,11 @@ final class DictationController {
         return result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : result
     }
 
-    private func show(_ label: String, _ message: String, phase: Notice.Phase = .message, engine: String? = nil) {
-        notice = .init(label: label, message: message, phase: phase, engine: engine)
+    private func show(_ label: String, _ message: String, phase: Notice.Phase = .message, engine: String? = nil,
+                      retryID: UUID? = nil) {
+        notice = .init(label: label, message: message, phase: phase, engine: engine, retryID: retryID)
+        AppDiagnostics.log(.indicator, "shown", ["phase": String(describing: phase), "canCancel": String(phase != .message),
+            "kind": phase == .message ? label : String(describing: phase)])
         event("notice", ["title": label, "message": message])
     }
 

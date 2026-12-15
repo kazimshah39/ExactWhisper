@@ -5,13 +5,13 @@ import Carbon.HIToolbox
 /// A focus snapshot for one insertion. No field text is read or retained.
 @MainActor
 final class InsertionTarget {
-    enum Method: Equatable {
+    enum Method: String {
         case selectedText, paste, fallbackPaste, terminalPaste
 
         var requiresSingleLine: Bool { self == .fallbackPaste || self == .terminalPaste }
     }
 
-    enum Purpose { case automatic, explicit }
+    enum Purpose: String { case automatic, explicit }
     enum Surface { case native, web, unknown }
 
     private struct Snapshot {
@@ -28,13 +28,14 @@ final class InsertionTarget {
 
     private let snapshot: Snapshot
     private let purpose: Purpose
-    private let interaction: Interaction?
+    private var interaction: Interaction?
     fileprivate var application: NSRunningApplication { snapshot.application }
     fileprivate var method: Method? { snapshot.method }
     fileprivate var element: AXUIElement? { snapshot.element }
     private var observer: AXObserver?
     private var appActivation: (any NSObjectProtocol)?
     private var valid = true
+    private var invalidatedBy: String?
 
     private init(_ snapshot: Snapshot, purpose: Purpose, interaction: Interaction?) {
         self.snapshot = snapshot
@@ -50,7 +51,13 @@ final class InsertionTarget {
         guard let snapshot = focusedSnapshot(for: purpose), let method = snapshot.method else { return nil }
         let target = InsertionTarget(snapshot, purpose: purpose,
                                      interaction: purpose == .automatic || method != .selectedText ? interaction : nil)
-        guard target.beginObservation(), target.stillFocused() else { return nil }
+        guard target.beginObservation() else {
+            AppDiagnostics.log(.paste, "capture.observationUnavailable", ["purpose": purpose.rawValue])
+            return nil
+        }
+        guard target.stillFocused() else { return nil }
+        AppDiagnostics.log(.paste, "capture.accepted", ["purpose": purpose.rawValue, "method": method.rawValue,
+            "app": snapshot.application.bundleIdentifier ?? "unknown", "role": snapshot.role ?? "none"])
         return target
     }
 
@@ -76,6 +83,15 @@ final class InsertionTarget {
             return .init(keys: CGEventSource.counterForEventType(.hidSystemState, eventType: .keyDown),
                          clicks: buttons.map { CGEventSource.counterForEventType(.hidSystemState, eventType: $0) })
         }
+    }
+
+    /// An explicit click on our nonactivating Retry button is not a move to another field.
+    func allowIndicatorClick(_ click: Interaction) {
+        guard purpose == .automatic, valid, let original = interaction,
+              click.keys == original.keys,
+              click.clicks == [original.clicks[0] &+ 1, original.clicks[1], original.clicks[2]],
+              click == .current(), matchesFocusedField() else { return }
+        interaction = click
     }
 
     // Custom editors and browsers can expose only a container (or no AX field).
@@ -114,20 +130,26 @@ final class InsertionTarget {
     }
 
     private static func focusedSnapshot(for purpose: Purpose) -> Snapshot? {
-        guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
-              let app = NSWorkspace.shared.frontmostApplication,
-              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
+        func reject(_ reason: String, app: NSRunningApplication? = nil, _ details: [String: String] = [:]) -> Snapshot? {
+            AppDiagnostics.log(.paste, "target.rejected", details.merging(["purpose": purpose.rawValue, "reason": reason,
+                "app": app?.bundleIdentifier ?? "unknown"]) { _, new in new })
+            return nil
+        }
+        guard AXIsProcessTrusted() else { return reject("accessibilityNotGranted") }
+        guard !IsSecureEventInputEnabled() else { return reject("secureInput") }
+        guard let app = NSWorkspace.shared.frontmostApplication else { return reject("noForegroundApp") }
+        guard app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return reject("ownWindowFocused") }
 
         // Missing AX information is different from a failed or timed-out query.
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.05)
         let root = AXUIElementCreateApplication(app.processIdentifier)
-        guard let reportedWindow = root.optionalElement(kAXFocusedWindowAttribute),
-              let reportedFocus = root.optionalElement(kAXFocusedUIElementAttribute) else { return nil }
+        guard let reportedWindow = root.optionalElement(kAXFocusedWindowAttribute) else { return reject("focusedWindowQueryFailed", app: app) }
+        guard let reportedFocus = root.optionalElement(kAXFocusedUIElementAttribute) else { return reject("focusedElementQueryFailed", app: app) }
         let focus = reportedFocus ?? system.optionalElement(kAXFocusedUIElementAttribute).flatMap { $0 }
-        guard focus.map({ $0.belongs(to: app) }) ?? true else { return nil }
+        guard focus.map({ $0.belongs(to: app) }) ?? true else { return reject("focusedElementBelongsToDifferentApp") }
         var window = reportedWindow
-        guard window.map({ $0.belongs(to: app) }) ?? true else { return nil }
+        guard window.map({ $0.belongs(to: app) }) ?? true else { return reject("focusedWindowBelongsToDifferentApp") }
 
         var role: String?
         var subrole: String?
@@ -142,9 +164,9 @@ final class InsertionTarget {
             guard let focusRole = focus.optionalAttribute(kAXRoleAttribute, as: String.self),
                   let focusSubrole = focus.optionalAttribute(kAXSubroleAttribute, as: String.self),
                   let focusEnabled = focus.optionalAttribute(kAXEnabledAttribute, as: Bool.self),
-                  let owner = focus.optionalElement(kAXWindowAttribute) else { return nil }
+                  let owner = focus.optionalElement(kAXWindowAttribute) else { return reject("focusedControlQueryFailed", app: app) }
             if let owner {
-                guard owner.belongs(to: app), window.map({ CFEqual(owner, $0) }) ?? true else { return nil }
+                guard owner.belongs(to: app), window.map({ CFEqual(owner, $0) }) ?? true else { return reject("controlWindowMismatch") }
                 window = window ?? owner
             }
             role = focusRole
@@ -152,7 +174,7 @@ final class InsertionTarget {
             enabled = focusEnabled
             // For containers, AXEditable=false can describe a wrapper around an editor.
             if let role, textRoles.contains(role) || role == "AXDocument" {
-                guard let editability = focus.optionalAttribute("AXEditable", as: Bool.self) else { return nil }
+                guard let editability = focus.optionalAttribute("AXEditable", as: Bool.self) else { return reject("editabilityQueryFailed") }
                 editable = editability
             }
             exact = owner != nil && reportedWindow != nil && focus.attribute(kAXFocusedAttribute) as? Bool == true
@@ -174,16 +196,21 @@ final class InsertionTarget {
                 valueWritable = !selectedTextWritable && editable != true && focus.isSettable(kAXValueAttribute)
             }
         }
-        // Compare only the active web area's address, never its text or selection.
-        // Without a valid address, keep using the stricter title check.
+        // Paste targeting compares only the active web area's address, not its text or
+        // selection. Without a valid address, use the stricter title check.
         let webURL = (webArea?.attribute(kAXURLAttribute) as? URL).flatMap { $0.scheme != nil ? $0 : nil }
-        var method = chooseMethod(role: role, subrole: subrole, enabled: enabled,
+        let method = chooseMethod(role: role, subrole: subrole, enabled: enabled,
                                   editable: role == kAXGroupRole || role == "AXWebArea" ? nil : editable,
                                   exactField: exact, selectedTextWritable: selectedTextWritable, valueWritable: valueWritable,
                                   surface: surface, visible: visible, terminal: terminal)
+        guard method != nil else {
+            return reject(subrole == kAXSecureTextFieldSubrole || role == kAXSecureTextFieldSubrole ? "secureField" : "disabledOrNonEditableControl",
+                          app: app, ["role": role ?? "none"])
+        }
         var document: String?
         var title: String?
         var modal = role == kAXSheetRole
+        var modalQueryFailed = false
         if let window, purpose == .automatic || method == .fallbackPaste {
             if let windowSubrole = window.optionalAttribute(kAXSubroleAttribute, as: String.self),
                let isModal = window.optionalAttribute(kAXModalAttribute, as: Bool.self),
@@ -194,6 +221,7 @@ final class InsertionTarget {
                 // Failed reads cannot authorize an opaque or terminal paste. Do not
                 // block a verified native field for that reason alone.
                 modal = true
+                modalQueryFailed = true
             }
             document = window.attribute(kAXDocumentAttribute) as? String
             title = window.attribute(kAXTitleAttribute) as? String
@@ -203,9 +231,13 @@ final class InsertionTarget {
             if !allowsFallback(purpose, hasWindow: window != nil, hasFocusedChild: focusedChild,
                                hasFocusedElement: focus != nil,
                                hasWindowMarker: document?.isEmpty == false || title?.isEmpty == false || webURL != nil,
-                               modal: modal) { method = nil }
+                               modal: modal) {
+                return reject(modalQueryFailed ? "windowQueryFailed" : modal ? "modalWindow" : "missingFallbackTarget",
+                              app: app, ["window": String(window != nil), "focus": String(focus != nil), "role": role ?? "none"])
+            }
         }
-        guard app == NSWorkspace.shared.frontmostApplication, !IsSecureEventInputEnabled() else { return nil }
+        guard app == NSWorkspace.shared.frontmostApplication else { return reject("foregroundAppChanged") }
+        guard !IsSecureEventInputEnabled() else { return reject("secureInput") }
         return Snapshot(application: app, window: window, element: focus, method: method, role: role,
                         document: document, title: title, webArea: webArea, webURL: webURL)
     }
@@ -240,7 +272,10 @@ final class InsertionTarget {
             let context = Unmanaged.passUnretained(self).toOpaque()
             for event in [kAXFocusedUIElementChangedNotification, kAXFocusedWindowChangedNotification] {
                 let result = AXObserverAddNotification(value, root, event as CFString, context)
-                guard result == .success || !requireAXObservers else { return false }
+                guard result == .success || !requireAXObservers else {
+                    AppDiagnostics.log(.paste, "observer.subscriptionFailed", ["notification": event, "status": String(result.rawValue)])
+                    return false
+                }
             }
             if (purpose == .automatic || method == .fallbackPaste), let window = snapshot.window {
                 _ = AXObserverAddNotification(value, window, kAXTitleChangedNotification as CFString, context)
@@ -254,7 +289,9 @@ final class InsertionTarget {
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] notification in
             let activatedPID = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
-            if activatedPID != pid { MainActor.assumeIsolated { self?.cancelObservation() } }
+            if activatedPID != pid {
+                MainActor.assumeIsolated { self?.invalidateFocus(reason: "appActivated") }
+            }
         }
         return true
     }
@@ -265,16 +302,44 @@ final class InsertionTarget {
         let kind = notification as String
         MainActor.assumeIsolated {
             if kind == kAXTitleChangedNotification, target.snapshot.webURL != nil { return }
-            target.cancelObservation()
+            target.invalidateFocus(reason: kind)
         }
     }
 
+    private func invalidateFocus(reason: String) {
+        guard valid else { return }
+        invalidatedBy = reason
+        cancelObservation()
+    }
+
     fileprivate func stillFocused() -> Bool {
-        guard valid, !application.isTerminated, let current = Self.focusedSnapshot(for: purpose),
-              application == current.application, method == current.method, snapshot.role == current.role,
-              Self.same(snapshot.window, current.window), Self.same(snapshot.element, current.element),
-              sameDocument(as: current) else { return false }
-        return stillUnchanged()
+        guard valid else {
+            AppDiagnostics.log(.paste, "target.invalidated", ["purpose": purpose.rawValue, "reason": invalidatedBy ?? "observationEnded"])
+            return false
+        }
+        guard matchesFocusedField() else { return false }
+        guard stillUnchanged() else {
+            AppDiagnostics.log(.paste, "target.interveningInput", ["purpose": purpose.rawValue])
+            return false
+        }
+        return true
+    }
+
+    private func matchesFocusedField() -> Bool {
+        guard !application.isTerminated else {
+            AppDiagnostics.log(.paste, "target.appExited", ["purpose": purpose.rawValue])
+            return false
+        }
+        guard let current = Self.focusedSnapshot(for: purpose) else { return false }
+        let match = application == current.application && method == current.method && snapshot.role == current.role &&
+            Self.same(snapshot.window, current.window) && Self.same(snapshot.element, current.element) && sameDocument(as: current)
+        if !match {
+            AppDiagnostics.log(.paste, "target.changed", ["purpose": purpose.rawValue,
+                "app": String(application != current.application), "method": String(method != current.method),
+                "role": String(snapshot.role != current.role), "window": String(!Self.same(snapshot.window, current.window)),
+                "control": String(!Self.same(snapshot.element, current.element)), "document": String(!sameDocument(as: current))])
+        }
+        return match
     }
 
     fileprivate func stillUnchanged() -> Bool {
@@ -313,10 +378,13 @@ private extension AXUIElement {
     // Outer nil means the query failed, not that the attribute is absent.
     func optionalAttribute<T>(_ name: String, as _: T.Type) -> T?? {
         var value: CFTypeRef?
-        switch AXUIElementCopyAttributeValue(self, name as CFString, &value) {
+        let status = AXUIElementCopyAttributeValue(self, name as CFString, &value)
+        switch status {
         case .success: return (value as? T).map { .some($0) }
         case .noValue, .attributeUnsupported, .notImplemented: return .some(nil)
-        default: return nil
+        default:
+            AppDiagnostics.log(.paste, "ax.queryFailed", ["attribute": name, "status": String(status.rawValue)])
+            return nil
         }
     }
 
@@ -358,37 +426,72 @@ enum TextInsertion {
         return !method.requiresSingleLine || isSingleLineTerminalText(text)
     }
 
-    /// Returns false if the result should remain in memory for an explicit action.
     /// A posted paste doesn't have an acknowledgement in macOS.
-    static func insert(_ text: String, target: InsertionTarget,
-                       canPostPaste: (CGKeyCode) -> Bool = { _ in true }) async -> Bool {
+    static func insert(_ text: String, target: InsertionTarget, waitForShortcutRelease: Bool = true,
+                       canPostPaste: (CGKeyCode) -> Bool = { _ in true }) async -> PasteDelivery {
         defer { target.cancelObservation() }
-        guard !text.isEmpty, let method = target.method, allows(text, in: target), !Task.isCancelled else { return false }
+        guard !text.isEmpty, let method = target.method, allows(text, in: target), !Task.isCancelled else {
+            AppDiagnostics.log(.paste, "delivery.rejected", ["reason": Task.isCancelled ? "cancelled" : text.isEmpty ? "empty" : "textNotAllowed"])
+            return .notPosted
+        }
+        let delivery: PasteDelivery
         switch method {
         case .selectedText:
-            guard let element = target.element, target.stillFocused() else { return false }
+            guard let element = target.element, target.stillFocused() else { return .notPosted }
             // Never retry an attempted AX write via paste; an app may have acted
             // on it even when AX reports a failure or times out.
-            return AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString,
-                text as CFString) == .success
+            let status = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
+            AppDiagnostics.log(.paste, "ax.write", ["status": String(status.rawValue)])
+            delivery = status == .success ? .posted : .notPosted
         case .paste, .terminalPaste, .fallbackPaste:
             let pasteKey = pasteKeyCode()
-            guard CGPreflightPostEventAccess(), canPostPaste(pasteKey), await waitForPasteKeys(pasteKey),
-                  !Task.isCancelled, let events = makePasteEvents(keyCode: pasteKey) else { return false }
+            guard CGPreflightPostEventAccess() else {
+                AppDiagnostics.log(.paste, "post.permissionMissing")
+                return .notPosted
+            }
+            guard canPostPaste(pasteKey) else {
+                AppDiagnostics.log(.paste, "post.shortcutConflict")
+                return .notPosted
+            }
+            if waitForShortcutRelease, !(await waitForPasteKeys(pasteKey)) {
+                AppDiagnostics.log(.paste, "post.keysDidNotSettle", ["cancelled": String(Task.isCancelled)])
+                return .notPosted
+            }
+            guard !Task.isCancelled, let events = makePasteEvents(keyCode: pasteKey) else {
+                AppDiagnostics.log(.paste, "post.noSyntheticEvent", ["cancelled": String(Task.isCancelled)])
+                return .notPosted
+            }
             // Browser editors can read the clipboard on another run loop or process.
             let settle: Duration = target.method == .paste ? .milliseconds(250) : .milliseconds(750)
             let protection = PasteShortcutGuard(key: pasteKey)
             protection.tag(events)
-            return await ClipboardPaste.perform(text, on: .general, settle: settle,
-                                                protectWith: protection, verify: target.stillFocused) {
+            delivery = await ClipboardPaste.perform(text, on: .general, settle: settle,
+                                                    protectWith: protection, verify: target.stillFocused) {
                 // No suspension between this last foreground check and posting the one chord.
-                guard pasteKeysReleased(pasteKey), pasteKey == pasteKeyCode(), canPostPaste(pasteKey),
-                      !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication == target.application,
-                      target.stillUnchanged() else { return false }
-                for event in events { event.post(tap: .cgSessionEventTap) }
+                let blocked: String?
+                if waitForShortcutRelease && !pasteKeysReleased(pasteKey) { blocked = "keysDown" }
+                else if pasteKey != pasteKeyCode() { blocked = "keyboardLayoutChanged" }
+                else if !canPostPaste(pasteKey) { blocked = "shortcutConflict" }
+                else if IsSecureEventInputEnabled() { blocked = "secureInput" }
+                else if NSWorkspace.shared.frontmostApplication != target.application { blocked = "foregroundAppChanged" }
+                else if !target.stillUnchanged() { blocked = "interveningInput" }
+                else { blocked = nil }
+                if let blocked {
+                    AppDiagnostics.log(.paste, "post.rejected", ["reason": blocked])
+                    return false
+                }
+                // The session can treat the synthetic V as part of the still-held hotkey.
+                // For Paste Last, deliver the separate Command–V to the checked app instead.
+                // Do not release or change the user’s physical keys.
+                for event in events {
+                    if waitForShortcutRelease { event.post(tap: .cgSessionEventTap) }
+                    else { event.postToPid(target.application.processIdentifier) }
+                }
                 return true
             }
         }
+        AppDiagnostics.log(.paste, "delivery.finished", ["method": method.rawValue, "result": delivery.rawValue])
+        return delivery
     }
 
     static func makePasteEvents(keyCode: CGKeyCode) -> [CGEvent]? {
