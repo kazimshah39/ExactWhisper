@@ -2,6 +2,12 @@
 
 Most entries below are historical and describe the indicated build only. Native QA uses a separate test profile and WAVs. Tests distinguish audio captured through the Mac microphone from prerecorded fixture audio.
 
+## ExactWhisper 0.2.4
+
+- [PR #5](https://github.com/kazimshah39/ExactWhisper/pull/5) passed the GitHub macOS build and test job and the registry metadata check. Local tests also verified file-change detection with restored modification time and the plugin publisher’s mocked release flow.
+- The app and DMG for build 64 passed Developer ID signing, Apple notarization, stapling, and Gatekeeper. The anonymous GitHub download matched the tested DMG byte for byte. In a disposable macOS 26.6.2 guest, the quarantined DMG mounted, the copied app passed Gatekeeper, and the app opened to the first-run permissions prompt with **Quit ExactWhisper** in its native menu.
+- Apple Speech setup and microphone-to-History were not verified on the exact public DMG: the guest was blocked by a macOS account prompt. The Quick Add keyboard flow, modal Settings sheets, and absence of a sidebar Quit button were checked in isolated development builds below. No live transcription provider was called for this release check.
+
 ## Deepgram public release
 
 - GitHub macOS and registry checks passed for [PR #3](https://github.com/kazimshah39/ExactWhisper/pull/3). In isolated Tart, the ExactWhisper 0.2.2 build 35 public DMG passed Gatekeeper and showed the normal first-launch setup. Shortcut recording and Recovery used synthetic audio in a separate QA build.

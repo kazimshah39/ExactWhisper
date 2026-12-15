@@ -11,10 +11,10 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/kazimshah39/ExactWhisper/releases/download/v0.2.3/ExactWhisper-0.2.3-arm64.dmg">Download for Mac</a></strong> ·
+  <strong><a href="https://github.com/kazimshah39/ExactWhisper/releases/download/v0.2.4/ExactWhisper-0.2.4-arm64.dmg">Download for Mac</a></strong> ·
   <a href="https://snipnfix.com/apps/exactwhisper">Website</a> ·
   <a href="https://snipnfix.com/apps/exactwhisper/guides">User guides</a> ·
-  <a href="https://github.com/kazimshah39/ExactWhisper/releases/tag/v0.2.3">Release notes</a><br>
+  <a href="https://github.com/kazimshah39/ExactWhisper/releases/tag/v0.2.4">Release notes</a><br>
   Requires an Apple Silicon Mac with macOS 26 or later.
 </p>
 
