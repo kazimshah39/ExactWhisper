@@ -222,6 +222,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     var shortcuts: [DictationShortcut] = [.initial]
     var connections: [EngineConnection] = []
     var pasteLastKey: ShortcutKey? = nil
+    var quickAddDictionaryKey: ShortcutKey? = nil
     var recoveryPreferences: RecoveryPreferences? = nil
     var dictionary = DictionaryLibrary()
     // Existing profiles without this preference use the default.

@@ -53,7 +53,11 @@ final class PermissionsSetup {
                 return granted || keyboardGrantReported ? .restart : .missing
             }
         )
-        if current != status { status = current }
+        if current != status {
+            AppDiagnostics.log(.settings, "permissions.changed", ["microphone": current.microphone.title,
+                "accessibility": current.accessibility.title, "keyboard": current.keyboard?.title ?? "notRequired"])
+            status = current
+        }
     }
 
     func offerIfNeeded() {

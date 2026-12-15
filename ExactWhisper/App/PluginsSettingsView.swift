@@ -66,6 +66,7 @@ struct PluginsSettingsView: View {
         case settings(EngineConnection)
         case removal(EngineConnection)
         case api(EngineConnection)
+        case developerHelp
 
         var id: String {
             switch self {
@@ -73,6 +74,7 @@ struct PluginsSettingsView: View {
             case .settings: "settings"
             case .removal: "removal"
             case .api(let connection): "api-\(connection.id.uuidString)"
+            case .developerHelp: "developerHelp"
             }
         }
     }
@@ -114,18 +116,22 @@ struct PluginsSettingsView: View {
             case .settings(let connection): PluginSettingsEditor(controller: controller, connection: connection)
             case .removal(let connection): removalReview(connection)
             case .api(let connection): APIEditor(controller: controller, connection: connection)
+            case .developerHelp: developerHelp
             }
         }
     }
 
     private func loadCatalog() async {
         guard let catalog else { discover = .notConfigured; return }
+        AppDiagnostics.log(.plugins, "catalog.requested")
         discover = .loading
         do {
             let entries = try await catalog.entries()
             guard !Task.isCancelled else { return }
             discover = .ready(entries)
+            AppDiagnostics.log(.plugins, "catalog.finished", ["entries": String(entries.count)])
         } catch {
+            AppDiagnostics.log(.plugins, "catalog.failed", AppDiagnostics.failure(error))
             if !Task.isCancelled { discover = .unavailable }
         }
     }
@@ -308,12 +314,9 @@ struct PluginsSettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     ForEach(existingAPIs) { connection in legacyAPICard(connection) }
                 }
-                DisclosureGroup("Developer options") {
-                    Text("Install from File accepts an ExactWhisper speech plugin manifest (.json). Keep its executable on this Mac and review its location and audio destination before installing. Setup examples are in the repository’s Examples folder.")
-                        .font(.callout).foregroundStyle(.secondary).padding(.top, 6)
-                }
-                .padding(.top, 8)
-                .accessibilityIdentifier("plugins.developerOptions")
+                Button("Developer Plugin Help…") { sheet = .developerHelp }
+                    .buttonStyle(.link).padding(.top, 8)
+                    .accessibilityIdentifier("plugins.developerOptions")
             }
             .frame(maxWidth: 780)
             .padding(20)
@@ -602,12 +605,25 @@ struct PluginsSettingsView: View {
                 if controller.settingsMessage == nil {
                     store.feedback[entry.id] = .success(updating ? "Plugin updated." : "Plugin installed.")
                 }
-            } catch let error as EngineError {
-                store.feedback[entry.id] = .error(error.localizedDescription)
             } catch {
-                store.feedback[entry.id] = .error("Couldn’t download or install the plugin. Check your connection and try again.")
+                AppDiagnostics.log(.plugins, "package.failed", AppDiagnostics.failure(error).merging(["plugin": entry.id.uuidString,
+                    "version": entry.version, "update": String(updating)]) { a, _ in a })
+                store.feedback[entry.id] = .error((error as? EngineError)?.localizedDescription ??
+                    "Couldn’t download or install the plugin. Check your connection and try again.")
             }
         }
+    }
+
+    private var developerHelp: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Developer Plugin Help").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Text("Install from File accepts an ExactWhisper speech plugin manifest (.json). Keep its executable on this Mac and review its location and audio destination before installing. Setup examples are in the repository’s Examples folder.")
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Done") { sheet = nil }.keyboardShortcut(.cancelAction)
+            }
+        }.padding(22).frame(width: 440)
     }
 
     private func pluginReview(_ manifest: PluginManifest) -> some View {

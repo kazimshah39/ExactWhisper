@@ -87,6 +87,7 @@ def assignments_and_current():
     see('Save Workflow')
     press('workflow.advanced')
     choose('workflow.backup', 'Apple Speech · Extended Languages')
+    press('workflow.doneOptions')
     press('Save Workflow')
     changed = settings()
     assert changed['shortcuts'][0]['id'].lower() == saved['shortcuts'][0]['id'].lower()

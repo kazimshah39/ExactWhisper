@@ -401,7 +401,7 @@ class Smoke:
         self.fixture.check(0)
         require('/catalog.json' in self.fixture.gets and ASSET_PATH not in self.fixture.gets, 'Unexpected downloads before Install')
         self.press(install)
-        self.see('Plugin installed.', 'deepgram.key', 'deepgram.saveKey', timeout=30)
+        self.see('Plugin installed.', 'deepgram.addKey', timeout=30)
         require(self.fixture.gets.count(ASSET_PATH) == 1, 'Expected exactly one signed worker download')
         connection = self.connection()
         require(connection and connection['catalogVersion'] == VERSION and not connection.get('tokenReference'),
@@ -418,7 +418,8 @@ class Smoke:
         self.detail = f"plugins.detail.{connection['id'].upper()}"
         self.see('Installed Plugins', self.detail)
         self.press(self.detail)
-        self.see('deepgram.key', 'deepgram.saveKey')
+        self.press('deepgram.addKey')
+        self.see('Add Deepgram API Key', 'deepgram.key', 'deepgram.saveKey')
         self.foreground()
         self.ax('click', 'deepgram.key')
         focused = self.ax('focused')
@@ -560,7 +561,7 @@ class Smoke:
         self.press('Remove API Key…')
         self.see('Remove the Deepgram API key?', 'Remove API Key')
         self.press('Remove API Key')
-        self.see('deepgram.key', 'API key removed.', artifact='13-key-removed')
+        self.see('deepgram.addKey', 'API key removed.', artifact='13-key-removed')
         require(not self.connection().get('tokenReference') and not any(self.keychain('find', ref) for ref in self.refs),
                 'Removing the Deepgram key left the reference or Keychain item')
         require(self.workflow()['primaryPermission']['destination'] == DESTINATION and self.workflow()['primary']['model'] == 'nova-3',

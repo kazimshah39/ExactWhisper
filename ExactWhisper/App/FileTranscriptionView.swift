@@ -79,8 +79,12 @@ struct FileTranscriptionView: View {
         .fileExporter(isPresented: $exporting, document: export, contentType: .plainText,
                       defaultFilename: job.input?.url.deletingPathExtension().lastPathComponent) { result in
             switch result {
-            case .success: job.message = .success("Transcript saved.")
-            case .failure: job.message = .error("Couldn’t save the transcript. Try a different location.")
+            case .success:
+                AppDiagnostics.log(.file, "export.finished")
+                job.message = .success("Transcript saved.")
+            case let .failure(error):
+                AppDiagnostics.log(.file, "export.failed", AppDiagnostics.failure(error))
+                job.message = .error("Couldn’t save the transcript. Try a different location.")
             }
             export = nil
         }

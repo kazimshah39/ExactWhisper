@@ -7,20 +7,28 @@ case ${1:-checks} in
         Tests/Dictionary/run.sh
         Tests/Plugins/run.sh
         Tests/Routing/run.sh
+        bash "$0" diagnostics
         work=$(mktemp -d "${TMPDIR:-/tmp}/exactwhisper-insertion.XXXXXXXX")
         trap 'rm -rf "$work"' EXIT
         xcrun swiftc -swift-version 6 -warnings-as-errors -o "$work/insertion" \
-            ExactWhisper/System/{ClipboardPaste,InsertionTarget}.swift Tests/System/InsertionPolicyChecks.swift
+            ExactWhisper/Core/AppDiagnostics.swift ExactWhisper/System/{ClipboardPaste,InsertionTarget}.swift Tests/System/InsertionPolicyChecks.swift
         "$work/insertion"
         xcrun swiftc -swift-version 6 -warnings-as-errors -o "$work/clipboard" \
-            ExactWhisper/System/{ClipboardPaste,InsertionTarget}.swift Tests/System/ClipboardPasteChecks.swift
+            ExactWhisper/Core/AppDiagnostics.swift ExactWhisper/System/{ClipboardPaste,InsertionTarget}.swift Tests/System/ClipboardPasteChecks.swift
         "$work/clipboard"
         xcrun swiftc -swift-version 6 -warnings-as-errors -o "$work/release-tail" \
             ExactWhisper/System/Microphone.swift Tests/System/RecordingReleaseTailChecks.swift
         "$work/release-tail"
         xcrun swiftc -swift-version 6 -warnings-as-errors -o "$work/dictation-history" \
-            ExactWhisper/Core/DictationHistory.swift Tests/System/DictationHistoryChecks.swift
+            ExactWhisper/Core/{AppDiagnostics,DictationHistory}.swift Tests/System/DictationHistoryChecks.swift
         "$work/dictation-history"
+        ;;
+    diagnostics)
+        work=$(mktemp -d "${TMPDIR:-/tmp}/exactwhisper-diagnostics.XXXXXXXX")
+        trap 'rm -rf "$work"' EXIT
+        xcrun swiftc -swift-version 6 -warnings-as-errors -o "$work/diagnostics" \
+            ExactWhisper/Core/AppDiagnostics.swift Tests/System/AppDiagnosticsChecks.swift
+        "$work/diagnostics"
         ;;
     build)
         # Reuse the build cache, but do not leave a second launchable ExactWhisper.app.
@@ -51,5 +59,5 @@ if missing := sorted(expected - vectors):
     sys.exit("Missing plugin artwork in app: " + ", ".join(missing))
 print(f"Verified {len(expected)} bundled plugin marks and no bundled Codex mark.")'
         ;;
-    *) echo 'Usage: scripts/check-macos.sh [checks|build|artwork PATH_TO_APP]' >&2; exit 2 ;;
+    *) echo 'Usage: scripts/check-macos.sh [checks|diagnostics|build|artwork PATH_TO_APP]' >&2; exit 2 ;;
 esac

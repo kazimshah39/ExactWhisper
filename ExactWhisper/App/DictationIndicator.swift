@@ -10,25 +10,13 @@ final class DictationIndicator {
     private var pointerTracking: Task<Void, Never>?
     private var returnFocusTo: NSRunningApplication?
     private var activationObserver: (any NSObjectProtocol)?
-    private var correctionLifetime: Task<Void, Never>?
-    private var correction: CorrectionPrompt?
-
-    private enum CorrectionPrompt {
-        case suggestion(id: UUID, review: CorrectionReview, source: NSRunningApplication?, openReview: () -> Void)
-        case undo(id: UUID, saved: DictionaryCorrection, source: NSRunningApplication?)
-        case message
-    }
-
     init() {
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] notification in
-            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier { self.returnFocusTo = app }
-                self.updateCorrectionPrivacy()
-            }
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+            MainActor.assumeIsolated { self?.returnFocusTo = app }
         }
     }
 
@@ -36,185 +24,7 @@ final class DictationIndicator {
         if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
     }
 
-    func offerCorrection(_ review: CorrectionReview, sourcePID: pid_t, controller: DictationController,
-                         openReview: @escaping () -> Void) {
-        let source = NSRunningApplication(processIdentifier: sourcePID)
-        // Next Dictation and Paste Last can finalize an edit just before they become busy.
-        // If feedback can't be shown, keep the suggestion for manual approval instead.
-        Task { [weak self, weak controller] in
-            guard let self, let controller, !controller.busy, controller.notice == nil,
-                  !NSApp.isActive, controller.suggestCorrections,
-                  controller.correctionSuggestions.canPresent(review),
-                  let screen = self.activeScreen(for: NSWorkspace.shared.frontmostApplication) else { return }
-            do {
-                if let saved = try controller.autoSaveDictionaryCorrection(review) {
-                    self.showCorrectionUndo(saved, source: source, controller: controller, on: screen)
-                    return
-                }
-            } catch {
-                // Keep the pending row if writing the rule failed.
-                self.correctionError("Couldn’t save to Dictionary.")
-                return
-            }
-            let id = UUID()
-            let pair = review.preferredRule
-            let safePreview = Self.canPreview(pair) && Self.isForeground(source)
-            let saveInline = !Self.needsReview(review, controller: controller) && safePreview
-            let card = CorrectionCard(
-                title: safePreview ? (saveInline ? "Save this correction?" : "Review this correction?") : "Dictionary correction available",
-                pair: safePreview ? pair : nil,
-                primary: saveInline ? "Save to Dictionary" : "Review…",
-                primaryID: saveInline ? "correction.popup.save" : "correction.popup.review",
-                secondary: "Dismiss",
-                action: { [weak self, weak controller] in self?.actOnCorrection(id, controller: controller) },
-                dismiss: { [weak self, weak controller] in
-                    guard case .suggestion(id, _, _, _) = self?.correction else { return }
-                    controller?.correctionSuggestions.dismiss(review)
-                    self?.hideCorrection()
-                }
-            )
-            self.presentCorrection(card, prompt: .suggestion(id: id, review: review, source: source, openReview: openReview), on: screen)
-            controller.correctionSuggestions.didPresent(review)
-            NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
-                .announcement: "Dictionary correction available. Review it in ExactWhisper Dictionary."
-            ])
-        }
-    }
-
-    func validateCorrection(using controller: DictationController) {
-        guard let correction else { return }
-        if !controller.suggestCorrections { hideCorrection(); return }
-        switch correction {
-        case .suggestion(_, let review, _, _):
-            if !controller.correctionSuggestions.items.contains(review) { hideCorrection() }
-        case .undo(_, let saved, _):
-            if !controller.canUndoDictionaryCorrection(saved) { hideCorrection() }
-        case .message: break
-        }
-    }
-
-    func hideCorrection() {
-        guard correction != nil else { return }
-        correctionLifetime?.cancel()
-        correctionLifetime = nil
-        correction = nil
-        display.correction = nil
-        pointerTracking?.cancel()
-        panel?.orderOut(nil)
-    }
-
-    private func actOnCorrection(_ id: UUID, controller: DictationController?) {
-        guard let controller, controller.suggestCorrections, !controller.busy, controller.notice == nil,
-              case .suggestion(id, let review, let source, let openReview) = correction,
-              controller.correctionSuggestions.items.contains(review) else { return }
-        let saveInline = display.correction?.pair != nil && !Self.needsReview(review, controller: controller) && Self.isForeground(source)
-        hideCorrection()
-        guard saveInline, let screen = activeScreen(for: NSWorkspace.shared.frontmostApplication) else { openReview(); return }
-        let pair = review.preferredRule
-        do {
-            let saved = try controller.saveDictionaryCorrection(pair.from, pair.to, source: .approvedLearned)
-            showCorrectionUndo(saved, source: source, controller: controller, on: screen)
-        } catch {
-            correctionError("Couldn’t save to Dictionary.")
-        }
-    }
-
-    private static func needsReview(_ review: CorrectionReview, controller: DictationController) -> Bool {
-        review.requiresReview || (controller.correctionLearning == .automatic && !review.canSaveAutomatically)
-    }
-
-    private func showCorrectionUndo(_ saved: DictionaryCorrection, source: NSRunningApplication?,
-                                    controller: DictationController, on screen: NSScreen) {
-        let undoID = UUID()
-        let pair = Self.isForeground(source) ? saved : nil
-        presentCorrection(CorrectionCard(title: "Saved to Dictionary", pair: pair, primary: "Undo", primaryID: "correction.popup.undo",
-            action: { [weak self, weak controller] in
-                guard let self, let controller, !controller.busy,
-                      case .undo(undoID, let entry, _) = self.correction else { return }
-                self.hideCorrection()
-                do { try controller.undoDictionaryCorrection(entry) }
-                catch { self.correctionError("Couldn’t undo the save.") }
-            }), prompt: .undo(id: undoID, saved: saved, source: source), on: screen)
-        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
-            .announcement: "Saved to Dictionary. Undo is available."
-        ])
-    }
-
-    private func correctionError(_ title: String) {
-        guard let screen = activeScreen(for: NSWorkspace.shared.frontmostApplication) else { return }
-        presentCorrection(.init(title: title), prompt: .message, on: screen)
-    }
-
-    private func updateCorrectionPrivacy() {
-        guard var card = display.correction, card.pair != nil else { return }
-        // Once the user leaves, don't reveal the earlier app's text again.
-        switch correction {
-        case .suggestion(_, _, let source, _) where !Self.isForeground(source):
-            card.title = "Dictionary correction available"
-            card.primary = "Review…"
-            card.primaryID = "correction.popup.review"
-        case .undo(_, _, let source) where !Self.isForeground(source):
-            break // Keep Undo, but hide the rule.
-        default:
-            return
-        }
-        card.pair = nil
-        display.correction = card
-    }
-
-    private static func isForeground(_ source: NSRunningApplication?) -> Bool {
-        guard let source, !source.isTerminated else { return false }
-        return source == NSWorkspace.shared.frontmostApplication
-    }
-
-    private static func canPreview(_ pair: DictionaryCorrection) -> Bool {
-        // Long suggestions get the full-width review editor; never approve clipped text.
-        pair.from.count + pair.to.count <= 42 &&
-            !pair.from.contains(where: \.isNewline) && !pair.to.contains(where: \.isNewline)
-    }
-
-    private func presentCorrection(_ card: CorrectionCard, prompt: CorrectionPrompt, on screen: NSScreen) {
-        hideCorrection()
-        let window = panel ?? makePanel()
-        let frame = Self.panelFrame(in: screen.visibleFrame, height: 112)
-        window.setFrame(frame, display: false)
-        display.maxWidth = max(1, frame.width - 24)
-        display.notice = nil
-        display.correction = card
-        display.hovered = false
-        correction = prompt
-        let width = min(360, display.maxWidth)
-        let height: CGFloat = 90
-        if card.primary != nil {
-            updateHitTesting(of: window, width: width, height: height)
-        } else {
-            window.ignoresMouseEvents = true
-        }
-        window.orderFrontRegardless()
-        if card.primary != nil {
-            pointerTracking = Task { [weak self, weak window] in
-                while !Task.isCancelled, let self, let window {
-                    self.updateCorrectionPrivacy()
-                    self.updateHitTesting(of: window, width: width, height: height)
-                    try? await Task.sleep(for: .milliseconds(33))
-                }
-            }
-        }
-        correctionLifetime = Task { [weak self] in
-            let clock = ContinuousClock()
-            var deadline = clock.now + .seconds(10)
-            while !Task.isCancelled {
-                do { try await Task.sleep(until: deadline, clock: clock) } catch { return }
-                guard let self else { return }
-                if !self.display.hovered { self.hideCorrection(); return }
-                deadline = clock.now + .seconds(1)
-            }
-        }
-    }
-
     func show(_ notice: DictationController.Notice?, controller: DictationController?) {
-        if notice != nil { hideCorrection() }
-        else if correction != nil { return }
         dismissal?.cancel()
         pointerTracking?.cancel()
         guard let notice, let controller else {
@@ -246,7 +56,7 @@ final class DictationIndicator {
         display.notice = notice
         display.cancel = { [weak self, weak controller] in
             let previous = self?.returnFocusTo
-            controller?.cancelDictation()
+            controller?.cancelDictation(source: "indicator")
             // Some macOS versions activate an accessory app on a panel click.
             // Give focus back only if this click actually took it.
             if NSApp.isActive, NSApp.activationPolicy() == .accessory,
@@ -274,12 +84,16 @@ final class DictationIndicator {
         if notice.phase == .message {
             dismissal = Task { [weak controller] in
                 try? await Task.sleep(for: .seconds(4))
-                if !Task.isCancelled { controller?.dismissNotice() }
+                if !Task.isCancelled {
+                    AppDiagnostics.log(.indicator, "message.timeout")
+                    controller?.dismissNotice()
+                }
             }
         }
     }
 
-    static func panelFrame(in visible: CGRect, height: CGFloat = 98) -> CGRect {
+    static func panelFrame(in visible: CGRect) -> CGRect {
+        let height: CGFloat = 98
         let width = min(400, visible.width)
         return CGRect(x: visible.midX - width / 2, y: visible.maxY - 20 - height, width: width, height: height)
     }
@@ -353,7 +167,6 @@ private final class IndicatorHostingView<Content: View>: NSHostingView<Content> 
 @MainActor @Observable
 private final class IndicatorDisplay {
     var notice: DictationController.Notice?
-    var correction: CorrectionCard?
     var icon: NSImage?
     var maxWidth: CGFloat = 376
     var hovered = false
@@ -371,54 +184,10 @@ private struct IndicatorView: View {
                 IndicatorPill(notice: notice, icon: display.icon, maxWidth: display.maxWidth,
                     hovered: display.hovered, readLevel: { display.level?() ?? 0 }, cancel: { display.cancel?() },
                     retry: { id, click in display.retry?(id, click) })
-            } else if let card = display.correction {
-                CorrectionCardView(card: card, width: min(360, display.maxWidth))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.colorScheme, .dark)
-    }
-}
-
-private struct CorrectionCard {
-    var title: String
-    var pair: DictionaryCorrection? = nil
-    var primary: String? = nil
-    var primaryID = ""
-    var secondary: String? = nil
-    var action: () -> Void = {}
-    var dismiss: () -> Void = {}
-}
-
-private struct CorrectionCardView: View {
-    let card: CorrectionCard
-    let width: CGFloat
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(card.title, systemImage: "text.book.closed")
-                .font(.system(size: 12, weight: .semibold))
-            if let pair = card.pair {
-                Text(verbatim: "\(pair.from) → \(pair.to)")
-                    .font(.system(size: 13)).lineLimit(2)
-                    .accessibilityLabel("Replace \(pair.from) with \(pair.to)")
-            }
-            if let primary = card.primary {
-                HStack(spacing: 7) {
-                    IndicatorPanelButton(title: primary, identifier: card.primaryID, prominent: true) { _ in card.action() }
-                    if let secondary = card.secondary {
-                        IndicatorPanelButton(title: secondary, identifier: "correction.popup.dismiss") { _ in card.dismiss() }
-                    }
-                }
-                .padding(.top, 2)
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(width: width, height: 90, alignment: .leading)
-        .foregroundStyle(.white.opacity(0.92))
-        .background(.black.opacity(0.89), in: .rect(cornerRadius: 18))
-        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.15), lineWidth: 0.5).allowsHitTesting(false) }
-        .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
     }
 }
 

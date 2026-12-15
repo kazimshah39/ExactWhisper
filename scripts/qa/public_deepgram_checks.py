@@ -366,7 +366,7 @@ class Guest:
         require(self.connection() is None, 'Deepgram was already installed before explicit Install')
         self.press(action)
         item = wait_for(self.connection, 'Public Deepgram install did not finish', 195)
-        self.see('Plugin installed.', 'deepgram.key', 'deepgram.saveKey')
+        self.see('Plugin installed.')
         manifest = item['manifest']
         require(item['kind'] == 'plugin' and item['catalogVersion'] == entry['version'] and
                 item['catalogSHA256'] == entry['sha256'] and not item.get('tokenReference') and
@@ -386,10 +386,13 @@ class Guest:
         installed_detail = f"plugins.detail.{item['id'].upper()}"
         self.see('Installed Plugins', installed_detail)
         self.press(installed_detail)
-        self.see('plugins.detail.title', 'Deepgram', 'Official', f"Catalog · {entry['version']}", 'deepgram.key')
+        self.see('plugins.detail.title', 'Deepgram', 'Official', f"Catalog · {entry['version']}")
         print(f"PASS public Discover and Installed: Official Deepgram {entry['version']} SHA-256 {entry['sha256']}", flush=True)
 
     def configure_key(self, key):
+        if 'deepgram.addKey' in self.tree():
+            self.press('deepgram.addKey')
+        self.see('deepgram.key', 'deepgram.saveKey')
         self.foreground()
         self.ax('click', 'deepgram.key')
         self.ax('releaseSetKey', data=key)

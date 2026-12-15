@@ -38,6 +38,8 @@ final class HotkeyRegistry {
     private var modifierGeneration: UInt64 = 0
     private var holdTask: Task<Void, Never>?
     private var releaseWatch: Task<Void, Never>?
+    private var monitoringWatch: Task<Void, Never>?
+    private var lastHealth: MonitoringHealth?
     private var suspectedLostModifier: UInt64?
     private var suspectedLostCarbon: Set<UInt32> = []
     private var handler: (@MainActor (UUID, Bool) -> Void)?
@@ -46,6 +48,7 @@ final class HotkeyRegistry {
     isolated deinit {
         holdTask?.cancel()
         releaseWatch?.cancel()
+        monitoringWatch?.cancel()
         removeTap()
         if let handlerRef { RemoveEventHandler(handlerRef) }
         for registration in registrations.values { UnregisterEventHotKey(registration.reference) }
@@ -114,6 +117,7 @@ final class HotkeyRegistry {
         self.holdIDs = holdIDs
         self.onInterruptedHold = onInterruptedHold
         standalone = modifierBindings
+        defer { refreshMonitoringWatch() }
         if standalone.isEmpty {
             removeTap()
         } else if !Self.hasStandaloneMonitoringPermission {
@@ -137,6 +141,13 @@ final class HotkeyRegistry {
             registrations[id] = nil
             carbonDown.remove(id)
             suspectedLostCarbon.remove(id)
+        }
+        defer {
+            AppDiagnostics.log(.shortcut, "registration.updated", ["carbon": String(registrations.count),
+                "modifier": String(standalone.count), "tapActive": String(tapIsEnabled), "conflicts": String(conflicts.count),
+                "monitoringGranted": standalone.isEmpty ? "notNeeded" : String(Self.hasStandaloneMonitoringPermission),
+                "secureInput": String(IsSecureEventInputEnabled())])
+            for (id, reason) in conflicts { AppDiagnostics.log(.shortcut, "registration.rejected", ["binding": id.uuidString, "reason": reason]) }
         }
         guard !carbon.isEmpty else { return conflicts }
 
@@ -255,6 +266,39 @@ final class HotkeyRegistry {
         CGEvent.tapEnable(tap: port, enable: true)
     }
 
+    private struct MonitoringHealth: Equatable {
+        let enabled: Bool
+        let secureInput: Bool
+    }
+
+    private func refreshMonitoringWatch() {
+        guard !standalone.isEmpty else {
+            monitoringWatch?.cancel()
+            monitoringWatch = nil
+            lastHealth = nil
+            return
+        }
+        reportMonitoringHealth()
+        guard monitoringWatch == nil else { return }
+        // No events may arrive when macOS silences the tap. Sample flags, not keystrokes.
+        monitoringWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2), tolerance: .seconds(1)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                reportMonitoringHealth()
+            }
+        }
+    }
+
+    private func reportMonitoringHealth() {
+        guard AppDiagnostics.shared.isEnabled else { lastHealth = nil; return }
+        let health = MonitoringHealth(enabled: tapIsEnabled, secureInput: IsSecureEventInputEnabled())
+        guard lastHealth != health else { return }
+        lastHealth = health
+        AppDiagnostics.log(.shortcut, "monitoring.changed", ["tapActive": String(health.enabled),
+            "secureInput": String(health.secureInput)])
+    }
+
     private func removeTap() {
         if let tap { CFMachPortInvalidate(tap) }
         if let tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), tapSource, .commonModes) }
@@ -279,6 +323,8 @@ final class HotkeyRegistry {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             interruptModifier()
             if let tap, Self.hasStandaloneMonitoringPermission { CGEvent.tapEnable(tap: tap, enable: true) }
+            AppDiagnostics.log(.shortcut, "tap.disabled", ["reason": type == .tapDisabledByTimeout ? "timeout" : "userInput",
+                "restored": String(tapIsEnabled), "secureInput": String(IsSecureEventInputEnabled())])
         case .keyDown, .keyUp:
             // Escape has its own optional filter. A passed-through Escape must not cancel an active hold.
             if keyCode != UInt32(kVK_Escape) || modifierPress?.started != true { interruptModifier() }
@@ -342,6 +388,7 @@ final class HotkeyRegistry {
     }
 
     private func reportInterruptedHold(_ id: UUID) {
+        AppDiagnostics.log(.shortcut, "hold.interrupted", ["binding": id.uuidString])
         if let onInterruptedHold { onInterruptedHold(id) } else { handler?(id, false) }
     }
 
@@ -379,6 +426,7 @@ final class HotkeyRegistry {
         suspectedLostCarbon = released.subtracting(missed)
         for id in missed {
             guard let binding = registrations[id]?.binding, carbonDown.remove(id) != nil else { continue }
+            AppDiagnostics.log(.shortcut, "release.recovered", ["binding": binding.id.uuidString])
             handler?(binding.id, false)
         }
     }

@@ -171,7 +171,8 @@ def check_background():
     reopen()
     wait(lambda: running() == first and 'Settings' in tool('windows', ID), 'Reopen did not restore same process')
     wait(lambda: 'AXDockItem | ExactWhisper QA' in tool('dump', 'com.apple.dock', 4), 'QA Dock item did not return')
-    tool('perform', ID, 'Quit ExactWhisper', check=False)
+    activate(ID)
+    tool('key', 12, 1048576)  # Command–Q uses the app menu, not the Settings sidebar.
     wait(lambda: not running(), 'Quit did not stop QA app')
     launch('--no-auto-paste')
     original = text()

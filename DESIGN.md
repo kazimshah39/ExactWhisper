@@ -2,7 +2,7 @@
 
 ## App icon
 
-Keep the supplied Icon Composer composition in `ExactWhisper/Resources/AppIcon.icon`. For v0.2.3, `Assets/sound-waves.svg` was drawn from scratch for ExactWhisper as five rounded rectangles on a square canvas. The previous layer had no documented source or license. The replacement keeps the five-bar waveform concept; the Icon Composer layout, charcoal background, and layer effects are unchanged.
+Keep the supplied Icon Composer composition in `ExactWhisper/Resources/AppIcon.icon`. `Assets/sound-waves.svg` was drawn from scratch for ExactWhisper as five rounded rectangles on a square canvas. Keep the five-bar waveform, charcoal background, and layer effects.
 
 ## Plugin artwork
 
@@ -10,7 +10,7 @@ Use the same artwork in Discover, Installed, and the plugin detail header. Keep 
 
 - Apple Speech and OpenAI Compatible use a monochrome logo beside three separate waveform bars. Use black in light mode and white in dark mode on a neutral tile. OpenAI Compatible uses the supplied OpenAI SVG for recognition; it is not an OpenAI-only connection. See [OpenAI’s brand guidelines](https://openai.com/brand/).
 - Cohere uses the color symbol from its [official press kit](https://cohere.com/newsroom). Deepgram uses its [official square lettermark](https://design.dx.deepgram.com/brand/foundations/logos) in light and dark variants.
-- Codex Dictation uses the native `network` symbol. ExactWhisper does not bundle the TypeWhisper project's Codex artwork.
+- Codex Dictation uses the native `network` symbol. ExactWhisper does not bundle the TypeWhisper project’s Codex artwork.
 
 ### Adding a plugin icon
 
@@ -48,10 +48,14 @@ See Apple’s guidance on [color](https://developer.apple.com/design/human-inter
 
 Keep the normal processing indicator compact. After five seconds, expand it to show **Still transcribing…**, the engine, and **Retry Now**, with a separate Cancel control. The button behaves like the other nonactivating indicator controls: it doesn’t take focus from the app you dictated into. Hide Retry Now as soon as the primary attempt ends or a retry starts. Don’t repeat this status in Settings.
 
+## Settings sheets
+
+Use native modal sheets attached to the current window for settings, setup forms, destructive review, and secondary lists. Use a separate step inside an open sheet when a related task needs review. Keep errors near the action, preserve inputs on failure, and provide a clear Cancel, Back, or Done button as appropriate. Don’t put these tasks in popovers, dropdowns, or expanding inline panels. Keep short choices and quick actions in regular pickers and menus.
+
 ## Dictionary
 
-Keep saved rules in one searchable list. Put a quiet **Auto-learned** badge on rules the app saved on its own and an **All / Auto-learned** filter next to search. Manual and explicitly approved rules need no badge. Pending **Suggestions** stay separate.
+Keep saved rules in one searchable list. Put rare settings, such as the **Quick Add to Dictionary** shortcut, behind the page’s gear.
 
-## Dictionary correction prompt
+## Quick Add to Dictionary
 
-Use the top-center dictation indicator for one optional correction prompt at a time. Never take keyboard focus or automatically open Settings. Show a short before-and-after pair only in the original app; elsewhere show **Dictionary correction available** with **Review…**. With **Ask before saving**, use **Save to Dictionary** for clear edits. With automatic saving enabled, show **Saved to Dictionary**, the exact saved pair, and **Undo** in the original app. Hide the pair after an app switch, but keep **Undo**. **Review…** opens the exact pending suggestion when manual review is needed. **Dismiss** discards the suggestion for the session; timeout hides only the prompt. Remind on a fresh match after a short cooldown, never on a timer alone. New dictation and errors take priority; if automatic save feedback can’t be shown, keep the edit for manual review.
+The shortcut opens a small floating **Add to Dictionary** window centered in the usable area of the display where the pointer is when the shortcut is pressed. Keep it centered if a validation message changes its size. Show only **Replace** and **With**, a one-line note that the rule applies to future dictations, **Cancel**, and **Save**. Focus **Replace** immediately; Return moves to **With**, then saves. Escape, Cancel, the close button, or clicking another window closes it without saving. Leave the app you were using active, so closing returns typing there. Show duplicate or invalid rules in place and keep both fields. Close quietly after saving: no confirmation popup, opened Settings, or clipboard change. Starting dictation or Paste Last closes it. It doesn’t open over a Settings sheet.

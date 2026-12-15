@@ -11,6 +11,5 @@ xcrun swiftc -swift-version 6 -warnings-as-errors -o "$work/checks" \
     "$root"/ExactWhisper/Plugins/PluginCatalog.swift \
     "$root"/ExactWhisper/Dictionary/DictionaryDocument.swift "$root"/ExactWhisper/Dictionary/DictionaryLibrary.swift \
     "$root"/ExactWhisper/Dictionary/DictionaryPhrase.swift "$root"/ExactWhisper/Dictionary/DictionaryReplacement.swift \
-    "$root"/ExactWhisper/Dictionary/FluidDictionary.swift "$root"/ExactWhisper/Dictionary/CorrectionCandidate.swift \
-    "$root"/Tests/Dictionary/DictionaryChecks.swift
+    "$root"/ExactWhisper/Dictionary/FluidDictionary.swift "$root"/Tests/Dictionary/DictionaryChecks.swift
 "$work/checks" "$@"

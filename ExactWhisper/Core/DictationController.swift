@@ -5,18 +5,7 @@ import Observation
 @MainActor @Observable
 final class DictationController {
     static let pasteKeyID = UUID(uuidString: "718EA428-8F3C-4A06-A00A-000000000003")!
-    enum CorrectionLearning: String, CaseIterable {
-        case off, ask, automatic
-
-        private static let key = "DictionaryCorrectionLearning"
-
-        static func load() -> Self {
-            UserDefaults.standard.string(forKey: key).flatMap(Self.init(rawValue:)) ?? .off
-        }
-
-        func persist() { UserDefaults.standard.set(rawValue, forKey: Self.key) }
-    }
-
+    static let quickAddDictionaryKeyID = UUID(uuidString: "718EA428-8F3C-4A06-A00A-000000000005")!
     struct Notice: Equatable {
         var label: String
         var message: String
@@ -83,8 +72,8 @@ final class DictationController {
     @ObservationIgnored private let fixture: URL?
     @ObservationIgnored private let qaDirectory: URL?
     @ObservationIgnored var onNotice: ((Notice?) -> Void)?
-    @ObservationIgnored var onCorrection: ((CorrectionReview, pid_t) -> Void)?
-    private(set) var undoableAutoCorrection: DictionaryCorrection?
+    @ObservationIgnored var onQuickAddDictionary: (() -> Void)?
+    @ObservationIgnored var onDismissQuickAddDictionary: (() -> Void)?
 
     private(set) var settings: AppSettings
     var settingsMessage: PageFeedback?
@@ -103,9 +92,6 @@ final class DictationController {
     var recoveryPreferences: RecoveryPreferences { settings.recoveryPreferences ?? .init() }
     private(set) var lastResult: String?
     let history: DictationHistory
-    let correctionSuggestions = CorrectionSuggestions()
-    private(set) var correctionLearning = CorrectionLearning.load()
-    var suggestCorrections: Bool { correctionLearning != .off }
     private(set) var busy = false
     private(set) var transcribingFile = false
     private(set) var changingModelStorage = false
@@ -154,7 +140,10 @@ final class DictationController {
             if FileManager.default.fileExists(atPath: files.settings.path) {
                 settings = try JSONFiles.read(AppSettings.self, from: files.settings)
             }
+            AppDiagnostics.log(.settings, "profile.loaded", ["workflows": String(settings.shortcuts.count),
+                "connections": String(settings.connections.count), "dictionaryRules": String(settings.dictionary.corrections.count)])
         } catch {
+            AppDiagnostics.log(.settings, "profile.loadFailed", AppDiagnostics.failure(error))
             readOnly = true
             settingsMessage = .error((error as? EngineError)?.localizedDescription ??
                 "Settings or local storage couldn’t be opened. Existing files were left untouched.")
@@ -164,7 +153,13 @@ final class DictationController {
         refreshBindings()
         network.pathUpdateHandler = { [weak self] path in
             let unavailable = path.status == .unsatisfied
-            Task { @MainActor in self?.internetUnavailable = unavailable }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.internetUnavailable != unavailable {
+                    AppDiagnostics.log(.network, "reachability.changed", ["unavailable": String(unavailable)])
+                }
+                self.internetUnavailable = unavailable
+            }
         }
         network.start(queue: DispatchQueue(label: "ExactWhisper.BackupReachability"))
     }
@@ -186,6 +181,7 @@ final class DictationController {
         permissionRequested = true
         let allowed = await Microphone.requestAccess()
         permissionRequested = false
+        AppDiagnostics.log(.settings, "permission.microphone", ["granted": String(allowed)])
         settingsMessage = allowed ? .success("Microphone access granted.")
             : .warning("Allow microphone access in System Settings → Privacy & Security → Microphone.")
     }
@@ -195,6 +191,7 @@ final class DictationController {
     private var usesKeyboardMonitoring: Bool {
         settings.shortcuts.contains { $0.enabled && $0.key.map(HotkeyRegistry.requiresMonitoring) == true }
             || settings.pasteLastKey.map(HotkeyRegistry.requiresMonitoring) == true
+            || settings.quickAddDictionaryKey.map(HotkeyRegistry.requiresMonitoring) == true
     }
 
     var keyboardPermissionState: (granted: Bool, operational: Bool)? {
@@ -217,70 +214,35 @@ final class DictationController {
         guard candidate != settings else { return }
         do {
             try JSONFiles.write(candidate, to: files.settings)
-            let register = candidate.pasteLastKey != settings.pasteLastKey ||
+            let register = candidate.pasteLastKey != settings.pasteLastKey || candidate.quickAddDictionaryKey != settings.quickAddDictionaryKey ||
                 candidate.shortcuts.map { $0.enabled ? $0.key?.binding(for: $0.id) : nil } !=
                 settings.shortcuts.map { $0.enabled ? $0.key?.binding(for: $0.id) : nil } ||
                 candidate.shortcuts.map(\.mode) != settings.shortcuts.map(\.mode)
             let escapeChanged = candidate.escapeCancelsDictation != settings.escapeCancelsDictation
             let dictionaryChanged = candidate.dictionary != settings.dictionary
             let previousShortcuts = settings.shortcuts
+            AppDiagnostics.log(.settings, "profile.saved", ["bindingsChanged": String(register),
+                "workflowsChanged": String(candidate.shortcuts != previousShortcuts),
+                "connectionsChanged": String(candidate.connections != settings.connections),
+                "dictionaryChanged": String(dictionaryChanged), "escapeChanged": String(escapeChanged),
+                "recoveryChanged": String(candidate.recoveryPreferences != settings.recoveryPreferences)])
             settings = candidate
-            if dictionaryChanged {
-                if let saved = undoableAutoCorrection, !settings.dictionary.corrections.contains(saved) {
-                    undoableAutoCorrection = nil
-                }
-                correctionSuggestions.removeSaved(using: settings.dictionary)
-            }
-            if candidate.shortcuts != previousShortcuts { correctionSuggestions.stop() }
             if escapeChanged { updateEscape() }
             settingsMessage = nil
             if register { refreshBindings() }
-        } catch { settingsMessage = .error("Couldn’t save settings. The previous settings are still in use.") }
+        } catch {
+            AppDiagnostics.log(.settings, "profile.saveFailed", AppDiagnostics.failure(error))
+            settingsMessage = .error("Couldn’t save settings. The previous settings are still in use.")
+        }
     }
 
-    func setCorrectionLearning(_ mode: CorrectionLearning) {
-        guard mode != correctionLearning else { return }
-        correctionLearning = mode
-        mode.persist()
-        CorrectionDiagnostics.log.notice("setting: correction learning mode=\(mode.rawValue, privacy: .public)")
-        if mode == .off { correctionSuggestions.clear() }
-        else { correctionSuggestions.stop() }
-    }
-
-    func autoSaveDictionaryCorrection(_ review: CorrectionReview) throws -> DictionaryCorrection? {
-        guard correctionLearning == .automatic, review.canSaveAutomatically,
-              correctionSuggestions.items.contains(review) else { return nil }
-        let pair = review.preferredRule
-        let saved = try saveDictionaryCorrection(pair.from, pair.to, source: .autoLearned)
-        undoableAutoCorrection = saved
-        CorrectionDiagnostics.log.notice("suggestion: automatically saved")
-        return saved
-    }
-
-    @discardableResult
-    func saveDictionaryCorrection(_ from: String, _ to: String,
-                                  source: DictionaryCorrection.Source? = nil) throws -> DictionaryCorrection {
+    func saveDictionaryCorrection(_ from: String, _ to: String) throws {
         var dictionary = settings.dictionary
-        let saved = try dictionary.saveCorrection(from: from, to: to, source: source)
+        try dictionary.saveCorrection(from: from, to: to)
         update { $0.dictionary = dictionary }
         guard settings.dictionary == dictionary else {
             throw EngineError(settingsMessage?.text ?? "The replacement couldn’t be saved.")
         }
-        return saved
-    }
-
-    func undoDictionaryCorrection(_ saved: DictionaryCorrection) throws {
-        guard canUndoDictionaryCorrection(saved) else { return }
-        update { $0.dictionary.removeCorrection(saved) }
-        if settings.dictionary.corrections.contains(saved) {
-            throw EngineError(settingsMessage?.text ?? "The replacement couldn’t be removed.")
-        }
-        correctionSuggestions.suppress(saved)
-        CorrectionDiagnostics.log.notice("suggestion: save undone")
-    }
-
-    func canUndoDictionaryCorrection(_ saved: DictionaryCorrection) -> Bool {
-        settings.dictionary.corrections.contains(saved) && (!saved.isAutoLearned || undoableAutoCorrection == saved)
     }
 
     func savePluginSettings(_ options: [String: String], connection: EngineConnection) throws {
@@ -302,6 +264,7 @@ final class DictationController {
                               onStatus: PluginInstallStatus.Update? = nil) async throws {
         guard !readOnly else { throw EngineError("Settings are read-only.") }
         guard !hasPlugin(entry.id) else { throw EngineError("A plugin with that ID is already installed.") }
+        AppDiagnostics.log(.plugins, "install.requested", ["plugin": entry.id.uuidString, "version": entry.version])
         let payload = try await catalog.verifiedArtifact(for: entry, onStatus: onStatus)
         try Task.checkCancellation()
         guard !hasPlugin(entry.id) else { throw EngineError("A plugin with that ID is already installed.") }
@@ -324,6 +287,7 @@ final class DictationController {
             try storage.remove(connectionID: id, manifest: manifest)
             throw EngineError(settingsMessage?.text ?? "The plugin could not be saved.")
         }
+        AppDiagnostics.log(.plugins, "install.finished", ["plugin": entry.id.uuidString, "version": entry.version])
     }
 
     func updateCatalogPlugin(_ entry: PluginCatalogEntry, from catalog: PluginCatalog,
@@ -335,6 +299,7 @@ final class DictationController {
         guard let installed = settings.connections.first(where: entry.canUpdate), let oldManifest = installed.manifest else {
             throw EngineError("This update is no longer available for the installed plugin.")
         }
+        AppDiagnostics.log(.plugins, "update.requested", ["plugin": entry.id.uuidString, "version": entry.version])
         updatingCatalogPlugin = true
         defer { updatingCatalogPlugin = false }
         let payload = try await catalog.verifiedArtifact(for: entry, onStatus: onStatus)
@@ -359,7 +324,11 @@ final class DictationController {
             throw error
         }
         do { try storage.remove(connectionID: installed.id, manifest: oldManifest, digest: installed.catalogSHA256) }
-        catch { settingsMessage = .warning("Plugin updated, but the previous executable could not be deleted.") }
+        catch {
+            AppDiagnostics.log(.plugins, "update.cleanupFailed", AppDiagnostics.failure(error))
+            settingsMessage = .warning("Plugin updated, but the previous executable could not be deleted.")
+        }
+        AppDiagnostics.log(.plugins, "update.finished", ["plugin": entry.id.uuidString, "version": entry.version])
     }
 
     func install(_ manifest: PluginManifest) {
@@ -367,6 +336,7 @@ final class DictationController {
             settingsMessage = .warning("A plugin with that ID is already installed."); return
         }
         update { $0.connections.append(.init(id: UUID(), name: manifest.name, kind: .plugin, manifest: manifest)) }
+        AppDiagnostics.log(.plugins, "manualImport.finished", ["plugin": manifest.id, "saved": String(settings.connections.contains { $0.manifest?.id == manifest.id })])
     }
 
     func saveAPI(id: UUID?, name: String, endpoint: String, model: String, key: String) throws {
@@ -492,10 +462,12 @@ final class DictationController {
             throw EngineError("This model is no longer available.")
         }
         try await withModelStorageChange { try await officialModels.remove(model) }
+        AppDiagnostics.log(.models, "download.removed", ["model": choice.model])
     }
 
     func releaseAppleLanguage(_ language: String) async throws {
         try await withModelStorageChange { try await LocalSpeech.releaseLanguage(language) }
+        AppDiagnostics.log(.models, "language.released", ["language": language])
     }
 
     private func withModelStorageChange(_ action: () async throws -> Void) async throws {
@@ -504,7 +476,11 @@ final class DictationController {
         }
         changingModelStorage = true
         defer { changingModelStorage = false }
-        try await action()
+        do { try await action() }
+        catch {
+            AppDiagnostics.log(.models, "storageChange.failed", AppDiagnostics.failure(error))
+            throw error
+        }
     }
 
     private func pluginModelStatus(_ connection: EngineConnection, modelID: String, language: String?,
@@ -545,6 +521,7 @@ final class DictationController {
             }
         }
         if !settings.connections.contains(where: { $0.id == connection.id }) {
+            AppDiagnostics.log(.plugins, "connection.removed", ["kind": String(describing: connection.kind), "connection": connection.id.uuidString])
             tokens.remove(connection.tokenReference)
             if connection.catalogVersion != nil, let manifest = connection.manifest {
                 do { try ManagedPluginFiles(root: files.root).remove(connectionID: connection.id, manifest: manifest, digest: connection.catalogSHA256) }
@@ -581,6 +558,20 @@ final class DictationController {
 
     func prepare(_ choice: ModelChoice, language: String?, checksLanguage: Bool = true,
                  onStatus: ModelStatus.Update? = nil) async throws {
+        let started = ContinuousClock.now
+        let fields = ["model": choice.model, "language": language ?? "automatic"]
+        AppDiagnostics.log(.models, "prepare.requested", fields)
+        do {
+            try await prepareModel(choice, language: language, checksLanguage: checksLanguage, onStatus: onStatus)
+            AppDiagnostics.log(.models, "prepare.finished", fields.merging(["elapsedMs": String(milliseconds(since: started))]) { a, _ in a })
+        } catch {
+            AppDiagnostics.log(.models, "prepare.failed", fields.merging(AppDiagnostics.failure(error)) { a, _ in a })
+            throw error
+        }
+    }
+
+    private func prepareModel(_ choice: ModelChoice, language: String?, checksLanguage: Bool,
+                              onStatus: ModelStatus.Update?) async throws {
         guard let connection = engine(for: choice) else { return }
         let request = EngineRequest(audioURL: files.newRecording(), model: choice.model, language: language)
         switch connection.kind {
@@ -656,11 +647,15 @@ final class DictationController {
         return formatted.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func dismissNotice() { if !busy { notice = nil } }
+    func dismissNotice() {
+        AppDiagnostics.log(.indicator, "message.dismiss", ["blockedByBusy": String(busy)])
+        if !busy { notice = nil }
+    }
 
     func copyLast() {
         guard let lastResult else { settingsMessage = .info("Record a dictation first."); return }
         TextInsertion.explicitCopy(lastResult)
+        AppDiagnostics.log(.paste, "copyLast.requested")
         settingsMessage = .success("Last dictation copied.")
     }
 
@@ -673,24 +668,28 @@ final class DictationController {
     private func updateEscape() {
         let enabled = settings.escapeCancelsDictation != false && !editingKey && notice?.canCancel == true
         let heldKey = recording && session?.shortcut.mode == .holdToTalk ? session?.shortcut.key : nil
-        escape.update(enabled: enabled, heldKey: heldKey) { [weak self] in self?.cancelDictation() }
+        escape.update(enabled: enabled, heldKey: heldKey) { [weak self] in self?.cancelDictation(source: "escape") }
     }
 
     func retrySlowDictation(_ id: UUID, click: InsertionTarget.Interaction?) {
         guard let attempt = primaryAttempt, attempt.id == id, !attempt.retryRequested,
               let notice, notice.retryID == id, task?.isCancelled == false else { return }
+        AppDiagnostics.log(.dictation, "retry.requested", ["take": id.uuidString])
         if let click { attempt.target?.allowIndicatorClick(click) }
         primaryAttempt?.retryRequested = true
         attempt.work.cancel()
         show("Retrying…", notice.message, phase: .processing, engine: notice.engine)
     }
 
-    func cancelDictation() {
+    func cancelDictation(source: String) {
+        AppDiagnostics.log(.indicator, "cancel.requested", ["source": source, "available": String(notice?.canCancel == true)])
         guard notice?.canCancel == true else { return }
         stop()
     }
 
     func stop() {
+        AppDiagnostics.log(.dictation, "stop.requested", ["recording": String(recording), "busy": String(busy),
+            "take": session?.id.uuidString ?? retryingTakeID?.uuidString ?? "none"])
         preparation?.cancel()
         preparation = nil
         if recording {
@@ -749,6 +748,7 @@ final class DictationController {
                 scheduleRecoveryRefresh(after: max(0, deadline.timeIntervalSinceNow) + 0.05)
             }
         } catch {
+            AppDiagnostics.log(.recovery, "list.failed", AppDiagnostics.failure(error))
             recoveryMessage = "Recovery couldn’t be refreshed. Try again."
             scheduleRecoveryRefresh(after: 60)
         }
@@ -768,8 +768,12 @@ final class DictationController {
         var failed = false
         for take in retained {
             do { try recoveryStore.discard(take) }
-            catch { failed = true }
+            catch {
+                AppDiagnostics.log(.recovery, "discard.failed", AppDiagnostics.failure(error))
+                failed = true
+            }
         }
+        AppDiagnostics.log(.recovery, "discard.finished", ["count": String(retained.count), "failed": String(failed)])
         refreshRecovery()
         recoveryFeedback = failed ? .error("Some recordings couldn’t be discarded. Try again.")
             : .success(retained.count == 1 ? "Recording discarded." : "Recordings discarded.")
@@ -807,6 +811,7 @@ final class DictationController {
         }
         let audio = recoveryStore.audio(for: take)
         let dictionary = settings.dictionary
+        AppDiagnostics.log(.recovery, "retry.started", ["take": take.id.uuidString, "model": route.choice.model])
         retryingTakeID = take.id
         busy = true
         show("Retrying saved recording…", route.label, phase: .processing, engine: route.display(for: language))
@@ -827,9 +832,11 @@ final class DictationController {
                 shortcut.language = language
                 let corrected = self.format(raw, with: shortcut, library: dictionary)
                 guard !corrected.isEmpty else {
+                    AppDiagnostics.log(.recovery, "retry.empty", ["take": take.id.uuidString])
                     self.recoveryFeedback = .info("No speech found. Try another transcription option or language.")
                     return
                 }
+                AppDiagnostics.log(.recovery, "retry.result", ["take": take.id.uuidString, "characters": String(corrected.count)], transcript: corrected)
                 self.recordResult(corrected, route: route)
                 do {
                     try self.recoveryStore.discard(take)
@@ -842,6 +849,7 @@ final class DictationController {
                     self.recoveryFeedback = .warning("Transcript recovered. Use Discard to remove the saved audio.")
                 }
             } catch {
+                AppDiagnostics.log(.recovery, "retry.failed", AppDiagnostics.failure(error).merging(["take": take.id.uuidString]) { a, _ in a })
                 if Task.isCancelled || error is CancellationError {
                     self.notice = nil
                     self.event("cancelled")
@@ -860,6 +868,7 @@ final class DictationController {
         let enabled = settings.shortcuts.filter(\.enabled)
         var bindings = enabled.compactMap { $0.key?.binding(for: $0.id) }
         if let key = settings.pasteLastKey { bindings.append(key.binding(for: Self.pasteKeyID)) }
+        if let key = settings.quickAddDictionaryKey { bindings.append(key.binding(for: Self.quickAddDictionaryKeyID)) }
         let holdIDs = Set(enabled.filter { $0.mode == .holdToTalk }.map(\.id))
         lastKeyboardPermission = usesKeyboardMonitoring ? HotkeyRegistry.hasStandaloneMonitoringPermission : nil
         problems = hotkeys.replace(bindings, holdIDs: holdIDs, onInterruptedHold: { [weak self] id in
@@ -869,11 +878,19 @@ final class DictationController {
     }
 
     private func keyEvent(_ id: UUID, down: Bool) {
+        if down {
+            let action = id == Self.pasteKeyID ? "pasteLast" : id == Self.quickAddDictionaryKeyID ? "quickAddDictionary" : id.uuidString
+            AppDiagnostics.log(.shortcut, "action.received", ["action": action,
+                "recording": String(recording), "busy": String(busy), "editing": String(editingKey)])
+        }
         if recording, let current = session {
             let active = current.shortcut
             // Only the shortcut that started this recording can finish it. Its mode
             // is frozen, even if Settings changes while the mic is open.
-            guard id == active.id, down == (active.mode == .pressStartStop) else { return }
+            guard id == active.id, down == (active.mode == .pressStartStop) else {
+                if down, id != active.id { AppDiagnostics.log(.shortcut, "action.ignoredOtherRecording") }
+                return
+            }
             if active.mode == .pressStartStop, current.started.duration(to: .now) < .milliseconds(300) {
                 stop()
             } else {
@@ -881,21 +898,29 @@ final class DictationController {
             }
             return
         }
-        guard down, !busy else { return }
-        if id == Self.pasteKeyID { pasteLast(); return }
-        guard !changingModelStorage else { return }
+        guard down else { return }
+        guard !busy else { AppDiagnostics.log(.shortcut, "action.ignoredBusy"); return }
+        if id == Self.quickAddDictionaryKeyID { onQuickAddDictionary?(); return }
+        if id == Self.pasteKeyID { onDismissQuickAddDictionary?(); pasteLast(); return }
+        guard !changingModelStorage else { AppDiagnostics.log(.shortcut, "action.ignoredModelChange"); return }
         guard let shortcut = settings.shortcuts.first(where: { $0.id == id && $0.enabled }) else { return }
         start(shortcut)
     }
 
     private func start(_ shortcut: DictationShortcut) {
-        guard !readOnly else { show("Can’t save audio", "Local storage could not be opened."); return }
+        guard !readOnly else {
+            AppDiagnostics.log(.dictation, "start.blocked", ["reason": "profileReadOnly"])
+            show("Can’t save audio", "Local storage could not be opened.")
+            return
+        }
         if engine(for: shortcut.primary)?.needsDeepgramKey == true {
+            AppDiagnostics.log(.dictation, "start.blocked", ["reason": "missingProviderKey"])
             show("Finish shortcut setup", DeepgramSpeech.keySetup + " Nothing was recorded.")
             event("setupRequired")
             return
         }
         if needsUploadApproval(shortcut) {
+            AppDiagnostics.log(.dictation, "start.blocked", ["reason": "uploadApprovalRequired"])
             show("Finish shortcut setup", "Open Workflows and finish setup for “\(shortcut.name)”. Nothing was recorded.")
             event("setupRequired")
             return
@@ -906,6 +931,7 @@ final class DictationController {
             return
         }
         if let problem = primary.connection.languageProblem(for: shortcut.primary.model, language: shortcut.language) {
+            AppDiagnostics.log(.dictation, "start.blocked", ["reason": "languageUnsupported", "model": shortcut.primary.model])
             show("Finish shortcut setup", "\(problem) Open Workflows to update “\(shortcut.name)”. Nothing was recorded.")
             event("setupRequired")
             return
@@ -921,6 +947,7 @@ final class DictationController {
 
     private func begin(_ shortcut: DictationShortcut, primary: Route) {
         guard microphoneAuthorized else {
+            AppDiagnostics.log(.microphone, "capture.permissionMissing")
             show("Microphone access needed", "Open Settings to allow microphone access, then try again.")
             return
         }
@@ -929,12 +956,16 @@ final class DictationController {
                   !route.connection.needsDeepgramKey else { return nil }
             return route
         }
-        correctionSuggestions.finishBeforeNextDictation()
         let dictionary = settings.dictionary
         let next = Session(shortcut: shortcut, primary: primary, backup: backup,
             dictionary: dictionary, recording: files.newRecording())
+        AppDiagnostics.$operation.withValue(next.id) {
+            AppDiagnostics.log(.dictation, "recording.startRequested", ["workflow": shortcut.id.uuidString,
+                "mode": String(describing: shortcut.mode), "model": primary.choice.model, "autoPaste": String(shortcut.autoPaste)])
+        }
         do {
             if fixture == nil { try mic.start(to: next.recording) }
+            AppDiagnostics.$operation.withValue(next.id) { AppDiagnostics.log(.microphone, "capture.started", ["fixture": String(fixture != nil)]) }
             session = next
             busy = true
             recording = true
@@ -956,26 +987,25 @@ final class DictationController {
             let instruction = shortcut.mode == .holdToTalk ? "Release to finish" : "Press \(shortcut.key?.label ?? "again") to finish"
             show("Recording", instruction,
                  phase: .recording, engine: primary.display(for: shortcut.language))
-        } catch { remove(next.recording); show("Couldn’t start recording", error.localizedDescription) }
+        } catch {
+            AppDiagnostics.$operation.withValue(next.id) { AppDiagnostics.log(.microphone, "capture.startFailed", AppDiagnostics.failure(error)) }
+            remove(next.recording)
+            show("Couldn’t start recording", error.localizedDescription)
+        }
     }
 
     private func finish() {
         guard let current = session else { return }
+        AppDiagnostics.$operation.withValue(current.id) { finish(current) }
+    }
+
+    private func finish(_ current: Session) {
         let take = localTake
         localTake = nil
         let released = ContinuousClock.now
+        AppDiagnostics.log(.dictation, "recording.finishRequested", ["elapsedMs": String(milliseconds(since: current.started))])
         let target = current.shortcut.autoPaste ? InsertionTarget.capture(purpose: .automatic) : nil
-        if suggestCorrections {
-            if !current.shortcut.autoPaste {
-                CorrectionDiagnostics.log.notice("attempt: skipped because auto-paste is off for the workflow")
-            } else if !current.shortcut.useDictionary {
-                CorrectionDiagnostics.log.notice("attempt: skipped because Dictionary is off for the workflow")
-            } else if target == nil {
-                CorrectionDiagnostics.log.notice("attempt: no safe auto-paste target, accessibilityGranted=\(self.accessibilityAuthorized)")
-            } else {
-                CorrectionDiagnostics.log.notice("attempt: auto-paste target captured")
-            }
-        }
+        AppDiagnostics.log(.dictation, "paste.decision", ["autoPaste": String(current.shortcut.autoPaste), "targetCaptured": String(target != nil)])
         recording = false
         show("Transcribing…", current.primary.label, phase: .processing,
              engine: current.primary.display(for: current.shortcut.language))
@@ -989,6 +1019,7 @@ final class DictationController {
                 self.session = nil
                 self.task = nil
                 self.busy = false
+                AppDiagnostics.log(.dictation, "operation.cleanedUp", ["cancelled": String(Task.isCancelled)])
                 self.refreshBindings()
             }
             do {
@@ -1000,7 +1031,9 @@ final class DictationController {
                     try Task.checkCancellation()
                     try self.mic.stop()
                 }
+                AppDiagnostics.log(.microphone, "capture.finished")
             } catch {
+                AppDiagnostics.log(.microphone, "capture.finishFailed", AppDiagnostics.failure(error))
                 await take?.cancelAndWait()
                 if Task.isCancelled || error is CancellationError {
                     self.notice = nil
@@ -1013,34 +1046,40 @@ final class DictationController {
                 try Task.checkCancellation()
                 let text = self.format(result.raw, with: current.shortcut, library: current.dictionary)
                 guard !text.isEmpty else {
-                    if self.suggestCorrections { CorrectionDiagnostics.log.notice("attempt: no transcription text") }
+                    AppDiagnostics.log(.dictation, "result.empty")
                     self.notice = nil
                     self.event("emptyResult")
                     return
                 }
+                AppDiagnostics.log(.dictation, "result.ready", ["model": result.route.choice.model,
+                    "backup": String(result.usedBackup), "characters": String(text.count)], transcript: text)
                 self.recordResult(text, route: result.route)
                 var inserted = false
                 if let target {
-                    inserted = await self.deliver(text, to: target, shortcut: current.shortcut).posted
+                    inserted = await TextInsertion.insert(text, target: target, canPostPaste: self.hotkeys.canPostPaste).posted
                 }
                 // A result without a safe destination stays in memory without a notice.
                 self.notice = nil
+                AppDiagnostics.log(.dictation, "result.finished", ["inserted": String(inserted), "elapsedMs": String(self.milliseconds(since: released))])
                 let routeLabel = result.route.label + (result.usedBackup ? " (backup)" : "")
                 self.event("result", ["route": routeLabel, "text": text, "inserted": inserted, "ms": self.milliseconds(since: released)])
             } catch {
                 if Task.isCancelled || error is CancellationError {
+                    AppDiagnostics.log(.dictation, "result.cancelled")
                     self.notice = nil
                     self.event("cancelled")
                     return
                 }
-                if self.suggestCorrections { CorrectionDiagnostics.log.notice("attempt: transcription did not reach auto-paste") }
+                AppDiagnostics.log(.dictation, "result.failed", AppDiagnostics.failure(error))
                 do {
                     _ = try self.recoveryStore.save(current.recording, shortcut: current.shortcut, routeName: current.primary.label,
                                                     preferences: self.recoveryPreferences)
                     self.refreshRecovery()
                     self.show("Recording saved in Recovery", "\(self.notice?.engine ?? current.primary.label): \(error.localizedDescription)")
+                    AppDiagnostics.log(.recovery, "recording.saved", ["count": String(self.recovery.count)])
                     self.event("saved", ["count": self.recovery.count])
                 } catch let saveError {
+                    AppDiagnostics.log(.recovery, "recording.saveFailed", AppDiagnostics.failure(saveError))
                     self.refreshRecovery()
                     self.show("Recording wasn’t saved", "\(error.localizedDescription) \(saveError.localizedDescription)")
                     self.event("notSaved")
@@ -1066,8 +1105,20 @@ final class DictationController {
         }
         if let localTake {
             // A speculative load failure must not trigger a backup for valid silence.
-            if try await Self.isSilentLocalTake(session.recording) { return "" }
-            return try await localTake.transcribe(session.recording)
+            if try await Self.isSilentLocalTake(session.recording) {
+                AppDiagnostics.log(.speech, "preloaded.silent")
+                return ""
+            }
+            let started = ContinuousClock.now
+            AppDiagnostics.log(.speech, "preloaded.started", ["model": session.primary.choice.model])
+            do {
+                let text = try await localTake.transcribe(session.recording)
+                AppDiagnostics.log(.speech, "preloaded.finished", ["elapsedMs": String(milliseconds(since: started)), "empty": String(text.isEmpty)])
+                return text
+            } catch {
+                AppDiagnostics.log(.speech, "preloaded.failed", AppDiagnostics.failure(error))
+                throw error
+            }
         }
         return try await transcribe(session.primary, audio: session.recording, language: session.shortcut.language)
     }
@@ -1103,6 +1154,7 @@ final class DictationController {
         try Task.checkCancellation()
         guard retryRequested else { return try result.get() }
         try requirePrimaryUploadApproval(session)
+        AppDiagnostics.log(.dictation, "retry.started")
         event("retry", ["route": session.primary.label])
         return try await runPrimary(session, localTake: nil)
     }
@@ -1118,49 +1170,31 @@ final class DictationController {
             try requirePrimaryUploadApproval(session)
             guard let backup = session.backup, stillApproved(backup, permission: session.shortcut.backupPermission) else { throw error }
             if let destination = backup.connection.destination {
-                guard settings.shortcuts.first(where: { $0.id == session.shortcut.id })?.backupPermission == session.shortcut.backupPermission
-                else { throw error }
-                if internetUnavailable && !isLoopbackDestination(destination) { throw error }
+                guard settings.shortcuts.first(where: { $0.id == session.shortcut.id })?.backupPermission == session.shortcut.backupPermission else {
+                    AppDiagnostics.log(.dictation, "backup.blocked", ["reason": "approvalChanged"])
+                    throw error
+                }
+                if internetUnavailable && !isLoopbackDestination(destination) {
+                    AppDiagnostics.log(.dictation, "backup.blocked", ["reason": "networkUnavailable"])
+                    throw error
+                }
             }
             let primaryFailure = "\(session.primary.label): \(error.localizedDescription)"
             show("Trying \(backup.label)", primaryFailure, phase: .fallback, engine: backup.display(for: session.shortcut.language))
+            AppDiagnostics.log(.dictation, "backup.started", AppDiagnostics.failure(error).merging(["model": backup.choice.model]) { a, _ in a })
             event("fallback", ["route": backup.label])
             let result = try await transcribe(backup, audio: session.recording, language: session.shortcut.language)
             return (result, backup, true)
         }
     }
 
-    private func deliver(_ text: String, to target: InsertionTarget, shortcut: DictationShortcut) async -> PasteDelivery {
-        let eligible = canSuggest(for: shortcut)
-        if suggestCorrections, shortcut.useDictionary, !eligible {
-            CorrectionDiagnostics.log.notice("attempt: workflow changed or is no longer eligible")
-        }
-        let observe: ((CorrectionProbe) -> Void)? = eligible ? { [weak self] probe in
-            guard let self, self.canSuggest(for: shortcut) else { return }
-            let sourcePID = probe.processID
-            self.correctionSuggestions.observe(probe, saveAfterPause: self.correctionLearning == .automatic) { [weak self] correction in
-                guard let self, self.canSuggest(for: shortcut),
-                      let pending = self.correctionSuggestions.offer(correction, library: self.settings.dictionary) else { return }
-                self.onCorrection?(pending, sourcePID)
-            }
-        } : nil
-        return await TextInsertion.insert(text, target: target, canPostPaste: hotkeys.canPostPaste,
-                                          onVerifiedInsertion: observe)
-    }
-
-    private func canSuggest(for shortcut: DictationShortcut) -> Bool {
-        suggestCorrections && shortcut.useDictionary && settings.shortcuts.contains {
-            $0.id == shortcut.id && $0.enabled && $0.useDictionary && $0.autoPaste
-        }
-    }
-
     private func pasteLast() {
         guard !busy else { return }
-        // Finish any earlier auto-paste edit before this separate action changes the field.
-        correctionSuggestions.finishBeforePasteLast()
-        if suggestCorrections {
-            CorrectionDiagnostics.log.notice("attempt: Paste Last Dictation is not observed; suggestions require auto-paste")
-        }
+        AppDiagnostics.$operation.withValue(UUID()) { pasteLastAtCursor() }
+    }
+
+    private func pasteLastAtCursor() {
+        AppDiagnostics.log(.paste, "repeat.requested", ["hasResult": String(lastResult != nil)])
         guard let lastResult else { show("No dictation yet", "Record something first."); return }
         guard let target = InsertionTarget.capture(purpose: .explicit) else {
             if !accessibilityAuthorized {
@@ -1172,6 +1206,7 @@ final class DictationController {
             return
         }
         guard TextInsertion.allows(lastResult, in: target) else {
+            AppDiagnostics.log(.paste, "repeat.multilineRejected")
             show("Use Copy Last Dictation", "This field might run text with line breaks. Copy Last Dictation is in General.")
             event("repeat", ["inserted": false])
             return
@@ -1192,6 +1227,7 @@ final class DictationController {
                     self.show("Couldn’t paste dictation", "Click where you want the text and try again, or use Copy Last Dictation in General.")
                 }
             }
+            AppDiagnostics.log(.paste, "repeat.finished", ["result": result.rawValue])
             self.event("repeat", ["inserted": result.posted])
         }
     }
@@ -1231,6 +1267,26 @@ final class DictationController {
     }
 
     private func transcribe(_ route: Route, audio: URL, language: String?) async throws -> String {
+        let started = ContinuousClock.now
+        AppDiagnostics.log(.speech, "route.started", ["kind": String(describing: route.connection.kind), "model": route.choice.model,
+            "language": language ?? "automatic", "remote": String(route.connection.destination != nil)])
+        do {
+            let text = try await dispatchTranscription(route, audio: audio, language: language)
+            AppDiagnostics.log(.speech, "route.finished", ["elapsedMs": String(milliseconds(since: started)), "empty": String(text.isEmpty)])
+            return text
+        } catch {
+            var detail = AppDiagnostics.failure(error)
+            if let routeError = error as? SpeechRouteError {
+                detail["reason"] = String(describing: routeError)
+                if case let .httpStatus(status) = routeError { detail["httpStatus"] = String(status) }
+            }
+            detail["elapsedMs"] = String(milliseconds(since: started))
+            AppDiagnostics.log(.speech, "route.failed", detail)
+            throw error
+        }
+    }
+
+    private func dispatchTranscription(_ route: Route, audio: URL, language: String?) async throws -> String {
         let request = EngineRequest(audioURL: audio, model: route.choice.model, language: language)
         switch route.connection.kind {
         case .apple: return try await LocalSpeech.transcribe(request)
@@ -1274,6 +1330,8 @@ final class DictationController {
     private func show(_ label: String, _ message: String, phase: Notice.Phase = .message, engine: String? = nil,
                       retryID: UUID? = nil) {
         notice = .init(label: label, message: message, phase: phase, engine: engine, retryID: retryID)
+        AppDiagnostics.log(.indicator, "shown", ["phase": String(describing: phase), "canCancel": String(phase != .message),
+            "kind": phase == .message ? label : String(describing: phase)])
         event("notice", ["title": label, "message": message])
     }
 

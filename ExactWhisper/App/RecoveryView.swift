@@ -4,6 +4,7 @@ struct RecoveryView: View {
     let controller: DictationController
     let readiness: ModelReadiness
     @State private var showingSettings = false
+    @State private var recordingsToDiscard: [RecoveryTake] = []
     @State private var confirmingClear = false
     @State private var appleSetup: ModelReadiness.Selection?
     @State private var retryRequest: RetryRequest?
@@ -55,6 +56,19 @@ struct RecoveryView: View {
                     .accessibilityIdentifier("recovery.entries")
             }
         }
+        .sheet(isPresented: $showingSettings) {
+            RecoverySettings(controller: controller, readiness: readiness, draft: preferences)
+        }
+        .sheet(isPresented: $confirmingClear) {
+            SettingsReview(title: "Discard all saved recordings?", detail: "This deletes the saved audio from this Mac.",
+                           actionTitle: "Discard All", disabled: blocked, close: { confirmingClear = false }) {
+                controller.discardRecovery(recordingsToDiscard)
+                if let message = controller.recoveryMessage { throw EngineError(message) }
+                if recordingsToDiscard.contains(where: { take in controller.recovery.contains { $0.id == take.id } }) {
+                    throw EngineError("Some recordings couldn’t be discarded. Try again.")
+                }
+            }
+        }
         .sheet(item: $appleSetup) { selection in
             VStack(spacing: 0) {
                 HStack {
@@ -102,19 +116,18 @@ struct RecoveryView: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 SettingsHeading(title: "Recovery", notice: feedback, identifier: "recovery.message")
-                Button("Discard All") { confirmingClear = true }
-                    .disabled(blocked || controller.recovery.isEmpty)
-                    .accessibilityIdentifier("recovery.discardAll")
-                    .confirmationDialog("Discard all saved recordings?", isPresented: $confirmingClear, titleVisibility: .visible) {
-                        Button("Discard All", role: .destructive) { controller.discardRecovery(controller.recovery) }
-                    } message: { Text("This deletes the saved audio from this Mac.") }
-                Button { showingSettings.toggle() } label: {
+                Button("Discard All") {
+                    recordingsToDiscard = controller.recovery
+                    confirmingClear = true
+                }
+                .disabled(blocked || controller.recovery.isEmpty)
+                .accessibilityIdentifier("recovery.discardAll")
+                Button { showingSettings = true } label: {
                     Label("Recovery Settings", systemImage: "gearshape").labelStyle(.iconOnly)
                 }
                 .help("Recovery Settings")
                 .disabled(blocked)
                 .accessibilityIdentifier("recovery.settings")
-                .popover(isPresented: $showingSettings) { RecoverySettings(controller: controller, readiness: readiness) }
             }
             Text("Failed recordings stay on this Mac. Retrying does not paste the result.")
                 .foregroundStyle(.secondary)
@@ -255,72 +268,91 @@ struct RecoveryView: View {
 }
 
 private struct RecoverySettings: View {
+    @Environment(\.dismiss) private var dismiss
     let controller: DictationController
     let readiness: ModelReadiness
-    @State private var pendingRetention: RecoveryPreferences.Retention?
-    @State private var confirmingRetention = false
-
-    private var preferences: RecoveryPreferences { controller.recoveryPreferences }
+    @State var draft: RecoveryPreferences
+    @State private var reviewing = false
+    @State private var error: String?
 
     var body: some View {
-        Form {
-            Section {
-                LabeledContent("Maximum recordings") {
-                    let limit = Binding(get: { preferences.countLimit }, set: { count in
-                        controller.updateRecovery { $0.maximumRecordings = min(100, max(1, count)) }
-                    })
-                    TextField("Maximum recordings", value: limit, format: .number)
-                        .labelsHidden().frame(width: 52)
-                        .accessibilityIdentifier("recovery.maximumRecordings")
-                    Stepper("Maximum recordings", value: limit, in: RecoveryPreferences.allowedLimits).labelsHidden()
-                }
-                Picker("When Recovery is full", selection: binding(\.whenFull)) {
-                    ForEach(RecoveryPreferences.WhenFull.allCases) { Text($0.label).tag($0) }
-                }.accessibilityIdentifier("recovery.whenFull")
-                Text("The count and storage limits apply to new recordings.")
-                    .font(.caption).foregroundStyle(.secondary)
+        if reviewing {
+            SettingsReview(title: "Discard older recordings?", detail: "Recordings older than the new limit will be removed from this Mac.",
+                           actionTitle: "Discard & Apply", disabled: controller.busy, close: { reviewing = false }) {
+                try save()
             }
-            Section {
-                Picker("Keep recordings for", selection: Binding(get: { preferences.retention }, set: { value in
-                    selectRetention(value)
-                })) {
-                    ForEach(RecoveryPreferences.Retention.allCases) { Text($0.label).tag($0) }
-                }
-                .accessibilityIdentifier("recovery.retention")
-                .confirmationDialog("Discard older recordings?", isPresented: $confirmingRetention, titleVisibility: .visible) {
-                    Button("Discard & Apply", role: .destructive) {
-                        if let value = pendingRetention { applyRetention(value) }
-                    }
-                } message: { Text("Recordings older than the new limit will be removed from this Mac.") }
-                EnginePicker(title: "Default for retries", controller: controller, readiness: readiness,
-                             selection: binding(\.retryEngine), noneLabel: "Use original selection", availability: .anyReadyLanguage)
-                    .accessibilityIdentifier("recovery.defaultEngine")
-                Text("Apple Speech is listed when at least one language is ready. Retry checks the recording’s language. Choosing an online option does not approve uploads.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
-        .frame(width: 460, height: 380)
-        .disabled(controller.busy)
-    }
-
-    private func binding<Value>(_ key: WritableKeyPath<RecoveryPreferences, Value>) -> Binding<Value> {
-        Binding(get: { preferences[keyPath: key] }, set: { value in
-            controller.updateRecovery { $0[keyPath: key] = value }
-        })
-    }
-
-    private func selectRetention(_ retention: RecoveryPreferences.Retention) {
-        let now = Date.now
-        if controller.recovery.contains(where: { retention.expiration(of: $0.createdAt).map { $0 <= now } ?? false }) {
-            pendingRetention = retention
-            confirmingRetention = true
         } else {
-            applyRetention(retention)
+            editor
         }
     }
 
-    private func applyRetention(_ value: RecoveryPreferences.Retention) {
-        controller.updateRecovery { $0.retention = value }
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Recovery Settings").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader).padding(20)
+            Form {
+                Section {
+                    LabeledContent("Maximum recordings") {
+                        let limit = Binding(get: { draft.countLimit }, set: { count in
+                            draft.maximumRecordings = min(100, max(1, count))
+                        })
+                        TextField("Maximum recordings", value: limit, format: .number)
+                            .labelsHidden().frame(width: 52)
+                            .accessibilityIdentifier("recovery.maximumRecordings")
+                        Stepper("Maximum recordings", value: limit, in: RecoveryPreferences.allowedLimits).labelsHidden()
+                    }
+                    Picker("When Recovery is full", selection: $draft.whenFull) {
+                        ForEach(RecoveryPreferences.WhenFull.allCases) { Text($0.label).tag($0) }
+                    }.accessibilityIdentifier("recovery.whenFull")
+                    Text("The count and storage limits apply to new recordings.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section {
+                    Picker("Keep recordings for", selection: $draft.retention) {
+                        ForEach(RecoveryPreferences.Retention.allCases) { Text($0.label).tag($0) }
+                    }.accessibilityIdentifier("recovery.retention")
+                    EnginePicker(title: "Default for retries", controller: controller, readiness: readiness,
+                                 selection: $draft.retryEngine, noneLabel: "Use original selection", availability: .anyReadyLanguage)
+                        .accessibilityIdentifier("recovery.defaultEngine")
+                    Text("Apple Speech is listed when at least one language is ready. Retry checks the recording’s language. Choosing an online option does not approve uploads.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }.formStyle(.grouped).disabled(controller.busy)
+            Divider()
+            if let error { Label(error, systemImage: "xmark.octagon").foregroundStyle(.red).padding(.horizontal, 16).padding(.top, 10) }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") { reviewOrSave() }.buttonStyle(.borderedProminent)
+                    .disabled(controller.busy).accessibilityIdentifier("recovery.saveSettings")
+            }.padding(16)
+        }.frame(width: 480, height: 450)
+    }
+
+    private func reviewOrSave() {
+        error = nil
+        let now = Date.now
+        if draft.retention != controller.recoveryPreferences.retention,
+           controller.recovery.contains(where: { draft.retention.expiration(of: $0.createdAt).map { $0 <= now } ?? false }) {
+            reviewing = true
+        } else {
+            do { try save() }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func save() throws {
+        guard !controller.busy else { throw EngineError("Wait for dictation to finish, then try again.") }
+        if controller.recoveryPreferences == draft, controller.recoveryMessage != nil {
+            controller.refreshRecovery()
+        } else {
+            controller.updateRecovery { $0 = draft }
+        }
+        guard controller.recoveryPreferences == draft else {
+            throw EngineError(controller.settingsMessage?.text ?? "Recovery settings couldn’t be saved.")
+        }
+        if let message = controller.recoveryMessage {
+            throw EngineError("Settings saved. \(message)")
+        }
+        dismiss()
     }
 }

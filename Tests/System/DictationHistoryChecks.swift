@@ -78,6 +78,50 @@ struct DictationHistoryChecks {
             try await Task.sleep(for: .milliseconds(50))
         }
         precondition(live.entries.isEmpty && live.message == nil)
-        print("History checks passed: restart, retention, expiry on launch and while running, limit, deletion, local storage, and failed writes.")
+        checkSearch(in: root, now: now)
+        print("History checks passed: restart, retention, expiry, limit, deletion, local storage, failed writes, and search previews.")
+    }
+
+    private static func checkSearch(in root: URL, now: Date) {
+        let history = DictationHistory(folder: root.appendingPathComponent("Search"))
+        let expired = "Café expired"
+        history.record(expired, now: now.addingTimeInterval(-2 * 86_400))
+        history.record("Short café note", now: now)
+        let long = String(repeating: "Earlier text\n", count: 30) + "🙂 **Café menu**\n" +
+            String(repeating: "Later text ", count: 30)
+        history.record(long, engine: "Demo Speech Server · whisper-1", now: now)
+        history.record("Unrelated", now: now)
+
+        let matches = history.searchResults(for: "  CAFE\n")
+        precondition(matches.map(\.entry.text) == [long, "Short café note", expired])
+        guard let preview = matches.first?.textMatch else { preconditionFailure("Missing long-text preview") }
+        let plain = String(preview.characters)
+        precondition(plain.hasPrefix("…") && plain.hasSuffix("…") && !plain.contains("\n"))
+        precondition(plain.contains("🙂 **Café menu**"), "Preview must preserve literal text and Unicode")
+        precondition(emphasized(in: preview) == ["Café"])
+        precondition(history.searchResults(for: "cafe menu").map(\.entry.text) == [long])
+
+        let model = history.searchResults(for: "WHISPER-1")
+        precondition(model.count == 1 && model[0].entry.text == long && model[0].textMatch == nil)
+        precondition(model[0].engineMatch.map { emphasized(in: $0) } == ["whisper-1"])
+        precondition(history.searchResults(for: "no match").isEmpty)
+        precondition(history.searchResults(for: " \n ").map(\.entry) == history.entries)
+
+        let longQuery = String(repeating: "a", count: 200)
+        history.record(longQuery, now: now)
+        let capped = history.searchResults(for: longQuery).first?.textMatch
+        precondition(capped.map { String($0.characters) } == String(repeating: "a", count: 96) + "…")
+
+        history.setRetention(.day, now: now)
+        precondition(history.searchResults(for: "cafe").map(\.entry.text) == [long, "Short café note"])
+        history.delete(matches[0].id, now: now)
+        precondition(history.searchResults(for: "cafe").map(\.entry.text) == ["Short café note"])
+        history.clear(now: now)
+        precondition(history.searchResults(for: "cafe").isEmpty && history.entries.isEmpty)
+    }
+
+    private static func emphasized(in preview: AttributedString) -> [String] {
+        preview.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }
+            .map { String(preview[$0.range].characters) }
     }
 }

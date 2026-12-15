@@ -50,6 +50,7 @@ def main():
         assert 'Install Plugin' not in detail and 'Remove Plugin' not in detail, detail
         engine.press('plugins.appleSpeech.moreOptions')
         engine.see('Apple Speech languages')
+        engine.press('plugins.appleSpeech.doneLanguages')
         engine.press('plugins.detail.back')
         engine.see('plugins.detail.appleSpeech', 'plugins.installFromFile')
         engine.press('Edit Primary QA API')

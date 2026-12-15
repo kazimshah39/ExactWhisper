@@ -4,26 +4,18 @@ import UniformTypeIdentifiers
 
 struct DictionarySettingsView: View {
     @Binding var library: DictionaryLibrary
-    @Binding var correctionLearning: DictationController.CorrectionLearning
-    let suggestions: CorrectionSuggestions
-    let undoableAutoCorrection: DictionaryCorrection?
-    let undoAutoCorrection: (DictionaryCorrection) throws -> Void
+    let controller: DictationController
     @State private var showingSettings = false
     @State private var search = ""
-    @State private var sourceFilter: SourceFilter = .all
     @State private var editor: ReplacementDraft?
-    @State private var reviewing: CorrectionReview?
     @State private var preview: DictionaryDocument?
-    @State private var deleting: DictionaryCorrection?
+    @State private var deleting: Deletion?
     @State private var feedback: PageFeedback?
-
-    private enum SourceFilter { case all, autoLearned }
 
     var body: some View {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = library.corrections.filter { entry in
-            (sourceFilter == .all || entry.isAutoLearned) && (query.isEmpty ||
-                entry.from.localizedCaseInsensitiveContains(query) || entry.to.localizedCaseInsensitiveContains(query))
+        let matches = query.isEmpty ? library.corrections : library.corrections.filter {
+            $0.from.localizedCaseInsensitiveContains(query) || $0.to.localizedCaseInsensitiveContains(query)
         }
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -37,107 +29,38 @@ struct DictionarySettingsView: View {
                     Button("Export…", action: export)
                 } label: { Image(systemName: "ellipsis.circle") }
                     .accessibilityLabel("Dictionary actions")
-                Button { showingSettings.toggle() } label: {
+                Button { showingSettings = true } label: {
                     Label("Dictionary Settings", systemImage: "gearshape").labelStyle(.iconOnly)
                 }
                 .help("Dictionary Settings")
                 .accessibilityIdentifier("dictionary.settings")
-                .popover(isPresented: $showingSettings) { settings }
+
             }
-            if !library.corrections.isEmpty {
-                HStack {
-                    TextField("Search dictionary", text: $search).accessibilityIdentifier("dictionary.search")
-                    Picker("Filter replacements", selection: $sourceFilter) {
-                        Text("All").tag(SourceFilter.all)
-                        Text("Auto-learned").tag(SourceFilter.autoLearned)
-                    }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-                    .fixedSize()
-                    .accessibilityIdentifier("dictionary.sourceFilter")
-                }
-            }
-            if library.corrections.isEmpty && suggestions.items.isEmpty {
+            if library.corrections.isEmpty {
                 Text("Add a wrong word and what it should be replaced with.").foregroundStyle(.secondary)
                 Spacer()
             } else {
-                List {
-                    if !suggestions.items.isEmpty {
-                        Section("Suggestions") {
-                            ForEach(suggestions.items) { suggestion in
-                                let rule = suggestion.preferredRule
-                                HStack {
-                                    pair(rule)
-                                    if suggestion.requiresReview || (correctionLearning == .automatic && !suggestion.canSaveAutomatically) {
-                                        Button("Review…") { review(suggestion) }
-                                        .accessibilityIdentifier("dictionary.suggestion.review")
-                                    } else {
-                                        Button("Save") {
-                                            do { try save(rule.from, rule.to, source: .approvedLearned) }
-                                            catch { feedback = .error(error.localizedDescription) }
-                                        }
-                                        .accessibilityIdentifier("dictionary.suggestion.save")
-                                    }
-                                    Button("Dismiss") { suggestions.dismiss(suggestion) }
-                                        .accessibilityIdentifier("dictionary.suggestion.dismiss")
-                                }.buttonStyle(.borderless)
-                            }
-                        }
-                    }
-                    if !library.corrections.isEmpty {
-                        if matches.isEmpty {
-                            Text(query.isEmpty && sourceFilter == .autoLearned ? "No auto-learned replacements" : "No matches")
-                                .foregroundStyle(.secondary)
-                        }
-                        ForEach(matches, id: \.from) { entry in
-                            HStack {
-                                Button { editor = .init(from: entry.from, to: entry.to, previous: entry) } label: {
-                                    HStack {
-                                        pair(entry)
-                                        if entry.isAutoLearned {
-                                            Text("Auto-learned")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(.quaternary, in: Capsule())
-                                                .fixedSize()
-                                        }
-                                    }.contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Edit replacement: \(entry.from) to \(entry.to)")
-                                .accessibilityValue(entry.isAutoLearned ? "Auto-learned" : "")
-                                if entry == undoableAutoCorrection {
-                                    Button("Undo") {
-                                        do {
-                                            try undoAutoCorrection(entry)
-                                            feedback = .success("Automatic replacement undone.")
-                                        } catch { feedback = .error(error.localizedDescription) }
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .accessibilityIdentifier("dictionary.autoCorrection.undo")
-                                }
-                                Button { deleting = entry } label: { Image(systemName: "trash") }
-                                    .buttonStyle(.borderless).accessibilityLabel("Delete replacement for \(entry.from)")
-                            }.padding(.vertical, 3)
-                        }
-                    }
-                }.listStyle(.plain)
+                TextField("Search dictionary", text: $search).accessibilityIdentifier("dictionary.search")
+                if matches.isEmpty {
+                    Text("No matches").foregroundStyle(.secondary)
+                    Spacer()
+                } else {
+                    List(matches, id: \.from) { entry in
+                        HStack {
+                            Button { editor = .init(from: entry.from, to: entry.to, previous: entry) } label: {
+                                pair(entry).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityLabel("Edit replacement: \(entry.from) to \(entry.to)")
+                            Button { deleting = Deletion(entry: entry) } label: { Image(systemName: "trash") }
+                                .buttonStyle(.borderless).accessibilityLabel("Delete replacement for \(entry.from)")
+                        }.padding(.vertical, 3)
+                    }.listStyle(.plain)
+                }
             }
         }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .onChange(of: suggestions.requestedReview, initial: true) { _, request in
-                guard let request else { return }
-                suggestions.requestedReview = nil
-                if suggestions.items.contains(request) { review(request) }
-            }
-            .sheet(item: $editor, onDismiss: { reviewing = nil }) { draft in
+            .sheet(item: $editor) { draft in
                 ReplacementEditor(draft: draft) { from, to in
-                    if let reviewing, !suggestions.items.contains(reviewing) {
-                        throw EngineError("This suggestion is no longer available.")
-                    }
-                    try save(from, to, editing: draft.previous, source: reviewing == nil ? nil : .approvedLearned)
-                    if let reviewing { suggestions.remove(reviewing) }
+                    try update { _ = try $0.saveCorrection(from: from, to: to, editing: draft.previous) }
+                    feedback = .success("Replacement saved.")
                 }
             }
             .sheet(item: $preview) { document in
@@ -146,34 +69,44 @@ struct DictionarySettingsView: View {
                     feedback = .success("Dictionary imported.")
                 }
             }
-            .confirmationDialog("Delete this replacement?", isPresented: Binding(get: { deleting != nil },
-                set: { if !$0 { deleting = nil } }), presenting: deleting) { entry in
-                Button("Delete Replacement", role: .destructive) {
-                    do {
-                        try update { $0.removeCorrection(entry) }
-                        feedback = .success("Replacement deleted.")
-                    } catch { feedback = .error(error.localizedDescription) }
+            .sheet(isPresented: $showingSettings) { settings }
+            .sheet(item: $deleting) { deletion in
+                SettingsReview(title: "Delete this replacement?", detail: "Future dictations won’t replace “\(deletion.entry.from)” with “\(deletion.entry.to)”.",
+                               actionTitle: "Delete Replacement", close: { deleting = nil }) {
+                    try update { $0.removeCorrection(deletion.entry) }
+                    feedback = .success("Replacement deleted.")
                 }
             }
     }
 
-    private var settings: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Dictionary Settings").font(.headline)
-            Picker("Learn from edits", selection: $correctionLearning) {
-                Text("Off").tag(DictationController.CorrectionLearning.off)
-                Text("Ask before saving").tag(DictationController.CorrectionLearning.ask)
-                Text("Save clear corrections automatically").tag(DictationController.CorrectionLearning.automatic)
-            }.accessibilityIdentifier("dictionary.correctionLearning")
-            Text("Only edits to freshly pasted dictation in supported fields are checked, on this Mac. Auto-save adds clear spelling fixes to your Dictionary with a chance to undo. Other suggestions need approval. In terminals or unsupported fields, use Teach Dictionary in History.")
-                .font(.caption).foregroundStyle(.secondary)
-        }.padding(16).frame(width: 315)
+    private struct Deletion: Identifiable {
+        let entry: DictionaryCorrection
+        var id: String { entry.from }
     }
 
-    private func review(_ suggestion: CorrectionReview) {
-        let rule = suggestion.preferredRule
-        reviewing = suggestion
-        editor = .init(from: rule.from, to: rule.to, reviewingSuggestion: true)
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Dictionary Settings").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            LabeledContent("Quick Add to Dictionary") {
+                ShortcutRecorder(key: Binding(get: { controller.settings.quickAddDictionaryKey }, set: { value in
+                    controller.update { $0.quickAddDictionaryKey = value }
+                }), controller: controller)
+                .accessibilityIdentifier("dictionary.quickAddShortcut")
+            }
+            if case let .error(message)? = controller.settingsMessage {
+                Label(message, systemImage: "xmark.octagon").font(.caption).foregroundStyle(.red)
+            }
+            if let problem = controller.problems[DictationController.quickAddDictionaryKeyID] {
+                Text(problem).font(.caption).foregroundStyle(.red)
+            }
+            Text("Press it in any app to add a replacement without opening Settings.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Done") { showingSettings = false }.keyboardShortcut(.cancelAction)
+            }
+        }.padding(22).frame(width: 450)
     }
 
     private func pair(_ entry: DictionaryCorrection) -> some View {
@@ -183,12 +116,6 @@ struct DictionarySettingsView: View {
             Text(verbatim: entry.to).fontWeight(.medium)
             Spacer()
         }
-    }
-
-    private func save(_ from: String, _ to: String, editing previous: DictionaryCorrection? = nil,
-                      source: DictionaryCorrection.Source? = nil) throws {
-        try update { _ = try $0.saveCorrection(from: from, to: to, editing: previous, source: source) }
-        feedback = .success("Replacement saved.")
     }
 
     private func update(_ change: (inout DictionaryLibrary) throws -> Void) throws {
@@ -235,7 +162,6 @@ struct ReplacementDraft: Identifiable {
     var to = ""
     var previous: DictionaryCorrection?
     var transcript: String?
-    var reviewingSuggestion = false
 }
 
 struct ReplacementEditor: View {
@@ -247,7 +173,7 @@ struct ReplacementEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(draft.transcript != nil ? "Teach Dictionary" : draft.reviewingSuggestion ? "Review Correction" : draft.previous == nil ? "Add Word" : "Edit Word")
+            Text(draft.transcript != nil ? "Teach Dictionary" : draft.previous == nil ? "Add Word" : "Edit Word")
                 .font(.title2.weight(.semibold))
             if let transcript = draft.transcript {
                 Text("Select the misheard word or phrase, then enter what it should say.")
@@ -268,10 +194,7 @@ struct ReplacementEditor: View {
                         .accessibilityLabel("Correct word").accessibilityIdentifier("dictionary.to")
                 }
             }
-            if draft.reviewingSuggestion {
-                Text("This replaces every match in future dictations. Use a phrase instead of a common word to avoid changing things you meant to say.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if draft.transcript != nil {
+            if draft.transcript != nil {
                 Text("This saves a replacement for future dictations. It doesn’t change this transcript.")
                     .font(.caption).foregroundStyle(.secondary)
             }

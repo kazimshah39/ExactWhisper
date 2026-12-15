@@ -18,6 +18,14 @@ final class DictationHistory {
         let engine: String?
     }
 
+    struct SearchResult: Identifiable {
+        let entry: Entry
+        var textMatch: AttributedString? = nil
+        var engineMatch: AttributedString? = nil
+
+        var id: Entry.ID { entry.id }
+    }
+
     private struct Snapshot: Codable, Equatable {
         var retention: Retention = .week
         var entries: [Entry] = []
@@ -41,6 +49,37 @@ final class DictationHistory {
     init(folder: URL) { self.folder = folder }
 
     deinit { expirationTask?.cancel() }
+
+    func searchResults(for search: String) -> [SearchResult] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return entries.map { SearchResult(entry: $0) } }
+        return entries.compactMap { entry in
+            let textMatch = Self.matchPreview(in: entry.text, for: query, leadingContext: 24)
+            let engineMatch = entry.engine.flatMap { Self.matchPreview(in: $0, for: query, leadingContext: 12) }
+            guard textMatch != nil || engineMatch != nil else { return nil }
+            return SearchResult(entry: entry, textMatch: textMatch, engineMatch: engineMatch)
+        }
+    }
+
+    private static func matchPreview(in text: String, for query: String, leadingContext: Int) -> AttributedString? {
+        guard let match = text.localizedStandardRange(of: query) else { return nil }
+        let start = text.index(match.lowerBound, offsetBy: -leadingContext, limitedBy: text.startIndex) ?? text.startIndex
+        let matchEnd = text.index(match.lowerBound, offsetBy: 96, limitedBy: match.upperBound) ?? match.upperBound
+        let end = matchEnd < match.upperBound ? matchEnd :
+            (text.index(matchEnd, offsetBy: 72, limitedBy: text.endIndex) ?? text.endIndex)
+
+        // Make a compact excerpt without changing the saved text or treating it as Markdown.
+        func plain(_ slice: Substring) -> String {
+            String(slice.map { $0.isWhitespace ? " " : $0 })
+        }
+
+        var preview = AttributedString((start == text.startIndex ? "" : "…") + plain(text[start..<match.lowerBound]))
+        var emphasis = AttributedString(plain(text[match.lowerBound..<matchEnd]))
+        emphasis.inlinePresentationIntent = .stronglyEmphasized
+        preview += emphasis
+        preview += AttributedString(plain(text[matchEnd..<end]) + (end == text.endIndex ? "" : "…"))
+        return preview
+    }
 
     func refresh(now: Date = .now) {
         change(now: now, failure: "History couldn’t be updated.") { _ in }
@@ -73,12 +112,17 @@ final class DictationHistory {
             next.prune(at: now)
             update(&next)
             next.prune(at: now)
-            if next != current { try save(next) }
+            if next != current {
+                try save(next)
+                AppDiagnostics.log(.history, "store.saved", ["count": String(next.entries.count), "previousCount": String(current.entries.count),
+                    "retentionDays": String(next.retention.rawValue)])
+            }
             saved = next
             entries = next.entries
             retention = next.retention
             message = nil
         } catch {
+            AppDiagnostics.log(.history, "store.failed", AppDiagnostics.failure(error))
             // Never present expired text or replace an unreadable history file.
             if var current = saved {
                 current.prune(at: now)
